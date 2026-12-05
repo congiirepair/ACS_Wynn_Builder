@@ -1097,6 +1097,9 @@ QString buildArubaConfig(const QString& ssid,
         : (role.trimmed().isEmpty() ? defaultArubaRoleForSite(siteIdx) : role.trimmed());
     const QString effectiveAuth = splashPage ? "Open" : auth;
 
+    if (effectiveAuth == "WPA2-PSK" && psk.length() < 8)
+        return "! ERROR: WPA2-PSK requires a password of at least 8 characters.";
+
     QStringList config;
     config << "! ==========================================";
     // The site, its controller and its config node are stamped into the header so
@@ -1133,7 +1136,7 @@ QString buildArubaConfig(const QString& ssid,
         config << "  hide-ssid";
 
     if (effectiveAuth == "WPA2-PSK")
-        config << "  wpa-passphrase \"" + (psk.isEmpty() ? "CHANGEME" : psk) + "\""
+        config << "  wpa-passphrase \"" + psk + "\""
         << "  opmode wpa2-psk-aes";
     else
         config << "  opmode opensystem";
@@ -1188,7 +1191,7 @@ QString buildCiscoWlanConfig(const QString& ssid,
     const QString& companyName,
     const QString& removalDate,
     const QString& maxClients,
-    bool           splashPage,
+    CiscoWlanSecurity security,
     const QStringList& groups)
 {
     if (ssid.trimmed().isEmpty())
@@ -1212,7 +1215,7 @@ QString buildCiscoWlanConfig(const QString& ssid,
     if (vlan.trimmed().isEmpty())
         return "! ERROR: Please select a VLAN or interface.";
 
-    if (!splashPage && psk.length() < 8)
+    if (security == CiscoWlanSecurity::Wpa2Psk && psk.length() < 8)
         return "! ERROR: WPA2-PSK requires a password of at least 8 characters.";
 
     const QString trimmedWlanId = wlanId.trimmed();
@@ -1232,12 +1235,11 @@ QString buildCiscoWlanConfig(const QString& ssid,
     config << "config wlan interface " + trimmedWlanId + " \"" + interfaceName + "\"";
     config << "config wlan max-associated-clients " + maxClients.trimmed() + " " + trimmedWlanId;
     config << "config wlan exclusionlist " + trimmedWlanId + " disabled";
-    if (splashPage) {
+    if (security != CiscoWlanSecurity::Wpa2Psk) {
         config << "config wlan security wpa disable " + trimmedWlanId;
         config << "config wlan security wpa akm 802.1x disable " + trimmedWlanId;
         config << "config wlan security wpa akm psk disable " + trimmedWlanId;
         config << "config wlan security wpa akm ft psk disable " + trimmedWlanId;
-        config << "config wlan security splash-page-web-redir enable " + trimmedWlanId;
     } else {
         config << "config wlan security ft enable " + trimmedWlanId;
         config << "y";
@@ -1248,8 +1250,9 @@ QString buildCiscoWlanConfig(const QString& ssid,
         config << "config wlan security wpa akm psk enable " + trimmedWlanId;
         config << "config wlan security wpa akm ft psk enable " + trimmedWlanId;
         config << "config wlan security wpa akm psk set-key ascii \"" + psk + "\" " + trimmedWlanId;
-        config << "config wlan security splash-page-web-redir disable " + trimmedWlanId;
     }
+    const QString redirect = security == CiscoWlanSecurity::SplashPage ? "enable" : "disable";
+    config << "config wlan security splash-page-web-redir " + redirect + " " + trimmedWlanId;
     config << "config wlan band-select allow enable " + trimmedWlanId;
     config << "y";
     config << "config wlan assisted-roaming neighbor-list enable " + trimmedWlanId;
@@ -2787,6 +2790,45 @@ void ControllerSessionManager::checkWlanIdsPersistentInternal(bool allowReconnec
     emit wlanIdCheckFinished(true, "Cisco WLAN ID summary retrieved.", summarizeCiscoWlanIds(transcript));
 }
 
+namespace {
+QHBoxLayout* wlanPasswordRow(QLineEdit* password, QCheckBox*& noPassword,
+    QCheckBox* splashPage, QComboBox* auth = nullptr)
+{
+    noPassword = new QCheckBox("No Password", password->parentWidget());
+    auto* row = new QHBoxLayout;
+    row->addWidget(password, 1);
+    row->addWidget(noPassword);
+
+    QObject::connect(noPassword, &QCheckBox::toggled, password, [password, auth](bool open) {
+        password->setEnabled(!open);
+        password->setPlaceholderText(open ? "Not required" : "Minimum 8 characters");
+        if (open)
+            password->clear();
+        if (auth)
+            auth->setCurrentText(open ? "Open" : "WPA2-PSK");
+    });
+    if (auth) {
+        QObject::connect(auth, &QComboBox::currentTextChanged, noPassword, [noPassword](const QString& mode) {
+            noPassword->setChecked(mode == "Open");
+        });
+    }
+    QObject::connect(splashPage, &QCheckBox::toggled, noPassword, [noPassword, auth](bool splash) {
+        noPassword->setChecked(splash);
+        noPassword->setEnabled(!splash);
+        if (auth)
+            auth->setEnabled(!splash);
+    });
+    return row;
+}
+
+CiscoWlanSecurity ciscoSecurity(bool noPassword, bool splashPage)
+{
+    if (splashPage)
+        return CiscoWlanSecurity::SplashPage;
+    return noPassword ? CiscoWlanSecurity::Open : CiscoWlanSecurity::Wpa2Psk;
+}
+}
+
 // ====================================================
 // WIZARD — PAGE 1: Network Basics
 // ====================================================
@@ -2819,18 +2861,21 @@ WizardPage2::WizardPage2(QWidget* parent) : QWizardPage(parent) {
     registerField("vlan*", lv);
     registerField("splash_page_aruba", splashPage, "checked");
     l->addWidget(new QLabel("Auth Type:"));   l->addWidget(cb);
-    l->addWidget(new QLabel("PSK:"));         l->addWidget(lp);
+    QCheckBox* noPassword;
+    l->addWidget(new QLabel("PSK:"));
+    l->addLayout(wlanPasswordRow(lp, noPassword, splashPage, cb));
     l->addWidget(new QLabel("VLAN:"));        l->addWidget(lv);
     l->addWidget(splashPage);
 
-    connect(splashPage, &QCheckBox::toggled, this, [cb, lp](bool checked) {
-        cb->setCurrentText(checked ? "Open" : "WPA2-PSK");
-        cb->setEnabled(!checked);
-        lp->setEnabled(!checked);
-        if (checked)
-            lp->clear();
-    });
+    lp->setPlaceholderText("Minimum 8 characters");
+    connect(cb, &QComboBox::currentTextChanged, this, &QWizardPage::completeChanged);
+    connect(lp, &QLineEdit::textChanged, this, &QWizardPage::completeChanged);
     setLayout(l);
+}
+
+bool WizardPage2::isComplete() const {
+    return QWizardPage::isComplete()
+        && (field("auth").toString() == "Open" || field("psk").toString().length() >= 8);
 }
 
 // ====================================================
@@ -2953,7 +2998,7 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     wlanId->setValidator(new QIntValidator(1, 512, this));
     QLineEdit* maxClients = new QLineEdit(this);
     maxClients->setValidator(new QIntValidator(1, 5000, this));
-    maxClients->setText("10");
+    maxClients->setPlaceholderText("10");
 
     QComboBox* vlan = new QComboBox(this);
     vlan->setEditable(true);
@@ -2961,6 +3006,7 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     vlan->setInsertPolicy(QComboBox::NoInsert);
     for (const QString& interfaceName : interfaces)
         vlan->addItem(formatCiscoInterfaceLabel(interfaceName), interfaceName);
+    vlan->setCurrentIndex(-1);
     if (vlan->lineEdit())
         vlan->lineEdit()->setPlaceholderText("Select Interface or VLAN");
 
@@ -2969,10 +3015,10 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     registerField("cisco_company*", company);
     registerField("cisco_removal*", removal);
     registerField("cisco_ssid*", ssid);
-    registerField("cisco_psk*", password);
+    registerField("cisco_psk", password);
     registerField("cisco_wlan_id*", wlanId);
     registerField("cisco_max_clients*", maxClients);
-    registerField("cisco_vlan*", vlan, "currentText");
+    registerField("cisco_vlan*", vlan, "currentText", SIGNAL(currentTextChanged(QString)));
     registerField("cisco_splash_page", splashPage, "checked");
 
     layout->addWidget(new QLabel("Company Name:"), row, 0);
@@ -2982,7 +3028,9 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     layout->addWidget(new QLabel("Broadcast SSID:"), row, 0);
     layout->addWidget(ssid, row++, 1);
     layout->addWidget(new QLabel("Password:"), row, 0);
-    layout->addWidget(password, row++, 1);
+    QCheckBox* noPassword;
+    layout->addLayout(wlanPasswordRow(password, noPassword, splashPage), row++, 1);
+    registerField("cisco_no_password", noPassword);
     layout->addWidget(splashPage, row++, 0, 1, 2);
     layout->addWidget(new QLabel("WLAN ID:"), row, 0);
     layout->addWidget(wlanId, row++, 1);
@@ -2991,11 +3039,14 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     layout->addWidget(new QLabel("Interface / VLAN:"), row, 0);
     layout->addWidget(vlan, row++, 1);
 
-    connect(splashPage, &QCheckBox::toggled, this, [password](bool checked) {
-        password->setEnabled(!checked);
-        if (checked)
-            password->clear();
-    });
+    password->setPlaceholderText("Minimum 8 characters");
+    connect(password, &QLineEdit::textChanged, this, &QWizardPage::completeChanged);
+    connect(noPassword, &QCheckBox::toggled, this, &QWizardPage::completeChanged);
+}
+
+bool CiscoWizardPage1::isComplete() const {
+    return QWizardPage::isComplete()
+        && (field("cisco_no_password").toBool() || field("cisco_psk").toString().length() >= 8);
 }
 
 // ====================================================
@@ -3356,7 +3407,7 @@ void CiscoWizardPage3::initializePage() {
             field("cisco_company").toString().trimmed(),
             field("cisco_removal").toString().trimmed(),
             field("cisco_max_clients").toString().trimmed(),
-            field("cisco_splash_page").toBool(),
+            ciscoSecurity(field("cisco_no_password").toBool(), field("cisco_splash_page").toBool()),
             selectedGroups
         )
     );
@@ -3787,6 +3838,9 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     if (QGridLayout* networkLayout = qobject_cast<QGridLayout*>(ui->card1->layout())) {
         chkHideSsid = new QCheckBox("Hide SSID", ui->card1);
         chkArubaSplashPage = new QCheckBox("Splash page (open WLAN)", ui->card1);
+        networkLayout->removeWidget(ui->entry_psk);
+        networkLayout->addLayout(wlanPasswordRow(ui->entry_psk, chkArubaNoPassword,
+            chkArubaSplashPage, ui->combo_auth), 2, 1);
         networkLayout->addWidget(chkHideSsid, 3, 0, 1, 2);
         networkLayout->addWidget(chkArubaSplashPage, 3, 2, 1, 2);
     }
@@ -3942,6 +3996,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     addCiscoField(1, 2, "WLAN ID:", ciscoWlanId, "62");
     addCiscoField(2, 0, "Password:", ciscoPassword, "Minimum 8 characters");
     chkCiscoSplashPage = new QCheckBox("Splash page (open WLAN)", ciscoDetailsFrame);
+    ciscoDetailsLayout->removeWidget(ciscoPassword);
+    ciscoDetailsLayout->addLayout(wlanPasswordRow(ciscoPassword, chkCiscoNoPassword, chkCiscoSplashPage), 2, 1);
     ciscoDetailsLayout->addWidget(chkCiscoSplashPage, 2, 2, 1, 2);
     QLabel* ciscoMaxClientsLabel = new QLabel("Max Clients:", ciscoDetailsFrame);
     ciscoMaxClients = new QLineEdit(ciscoDetailsFrame);
@@ -4125,20 +4181,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(ui->combo_auth, &QComboBox::currentTextChanged, this, &ACS_Wynn_Builder::updateLivePreview);
     if (chkHideSsid)
         connect(chkHideSsid, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
-    if (chkArubaSplashPage) {
-        connect(chkArubaSplashPage, &QCheckBox::toggled, this, [this](bool checked) {
-            if (ui->combo_auth) {
-                ui->combo_auth->setCurrentText(checked ? "Open" : "WPA2-PSK");
-                ui->combo_auth->setEnabled(!checked);
-            }
-            if (ui->entry_psk) {
-                if (checked)
-                    ui->entry_psk->clear();
-                ui->entry_psk->setEnabled(!checked);
-            }
-            updateLivePreview();
-        });
-    }
+    connect(chkArubaSplashPage, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
+    connect(chkArubaNoPassword, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
 
     connect(ui->chk_wynn_legacy, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
     connect(ui->chk_encore_conv, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
@@ -4157,16 +4201,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(chk_cisco_legacy, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
     connect(chk_cisco_encore, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
     connect(chk_cisco_expansion, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
-    if (chkCiscoSplashPage) {
-        connect(chkCiscoSplashPage, &QCheckBox::toggled, this, [this](bool checked) {
-            if (ciscoPassword) {
-                if (checked)
-                    ciscoPassword->clear();
-                ciscoPassword->setEnabled(!checked);
-            }
-            updateLivePreview();
-        });
-    }
+    connect(chkCiscoSplashPage, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
+    connect(chkCiscoNoPassword, &QCheckBox::toggled, this, &ACS_Wynn_Builder::updateLivePreview);
 
     connect(tree_wynn, &QTreeWidget::itemChanged, this, [this]() { updateLivePreview(); });
     connect(tree_stations, &QTreeWidget::itemChanged, this, [this]() { updateLivePreview(); });
@@ -4692,7 +4728,8 @@ QString ACS_Wynn_Builder::buildPreviewList() {
     preview << "! ==========================================";
     preview << "! LIVE PREVIEW: TARGET AP GROUPS (" + QString::number(groups.size()) + ")";
     preview << "! ==========================================";
-    preview << "! Security: " + QString(splashPage ? "Splash page / open WLAN" : ui->combo_auth->currentText());
+    preview << "! Security: " + (splashPage ? QString("Splash page / open WLAN")
+        : chkArubaNoPassword->isChecked() ? QString("Open (no password)") : ui->combo_auth->currentText());
     for (const QString& g : groups) preview << "!  -> " + g;
     preview << "!";
     preview << "! Verify your selection above.";
@@ -4745,7 +4782,8 @@ QString ACS_Wynn_Builder::buildCiscoPreview() const {
     preview << "! WLAN ID: " + (ciscoWlanId->text().trimmed().isEmpty() ? "<required>" : ciscoWlanId->text().trimmed());
     preview << "! Max Clients: " + (ciscoMaxClients->text().trimmed().isEmpty() ? "<required>" : ciscoMaxClients->text().trimmed());
     preview << "! Interface/VLAN: " + (ciscoVlan->currentText().trimmed().isEmpty() ? "<required>" : ciscoVlan->currentText().trimmed());
-    preview << "! Security: " + QString(splashPage ? "Splash page / open WLAN" : "WPA2-PSK");
+    preview << "! Security: " + QString(splashPage ? "Splash page / open WLAN"
+        : chkCiscoNoPassword->isChecked() ? "Open (no password)" : "WPA2-PSK");
     preview << "! AP GROUPS (" + QString::number(groups.size()) + " Total):";
     for (const QString& group : groups)
         preview << "!  -> " + group;
@@ -4762,8 +4800,6 @@ QString ACS_Wynn_Builder::buildConfigScript() {
     const bool splashPage = chkArubaSplashPage && chkArubaSplashPage->isChecked();
     QString auth = splashPage ? "Open" : ui->combo_auth->currentText();
     QString psk = ui->entry_psk->text();
-    if (!splashPage && auth == "WPA2-PSK" && psk.length() < 8)
-        return "! ERROR: WPA2-PSK requires a password of at least 8 characters.";
 
     return buildArubaConfig(ssid,
         ui->entry_vlan->text(),
@@ -4785,7 +4821,7 @@ QString ACS_Wynn_Builder::buildCiscoConfigScript() {
         ciscoCompanyName->text().trimmed(),
         ciscoRemovalDate->text().trimmed(),
         ciscoMaxClients->text().trimmed(),
-        chkCiscoSplashPage && chkCiscoSplashPage->isChecked(),
+        ciscoSecurity(chkCiscoNoPassword->isChecked(), chkCiscoSplashPage->isChecked()),
         getCiscoWynnApGroups()
     );
 }
@@ -5376,7 +5412,8 @@ void ACS_Wynn_Builder::on_btn_reset_clicked() {
     if (chk_cisco_legacy) chk_cisco_legacy->setChecked(false);
     if (chk_cisco_encore) chk_cisco_encore->setChecked(false);
     if (chk_cisco_expansion) chk_cisco_expansion->setChecked(false);
-    if (chkCiscoSplashPage) chkCiscoSplashPage->setChecked(false);
+    chkCiscoSplashPage->setChecked(false);
+    chkCiscoNoPassword->setChecked(false);
     if (tree_cisco_wynn) {
         for (int i = 0; i < tree_cisco_wynn->topLevelItemCount(); ++i) {
             QTreeWidgetItem* parent = tree_cisco_wynn->topLevelItem(i);
@@ -5482,6 +5519,8 @@ void ACS_Wynn_Builder::on_btn_wizard_clicked() {
         wizard.setField("cisco_removal", ciscoRemovalDate ? ciscoRemovalDate->text() : QString());
         wizard.setField("cisco_ssid", ciscoSsid ? ciscoSsid->text() : QString());
         wizard.setField("cisco_psk", ciscoPassword ? ciscoPassword->text() : QString());
+        wizard.setField("cisco_no_password", chkCiscoNoPassword->isChecked());
+        wizard.setField("cisco_splash_page", chkCiscoSplashPage->isChecked());
         wizard.setField("cisco_wlan_id", ciscoWlanId ? ciscoWlanId->text() : QString());
         wizard.setField("cisco_max_clients", ciscoMaxClients ? ciscoMaxClients->text() : QString());
         wizard.setField("cisco_vlan", ciscoVlan ? ciscoVlan->currentText() : QString());
@@ -5526,6 +5565,9 @@ void ACS_Wynn_Builder::on_btn_wizard_clicked() {
     wizard.addPage(new WizardPage6(p5->configPreview, this));
 
     syncArubaTargetFields();
+    wizard.setField("auth", ui->combo_auth->currentText());
+    wizard.setField("psk", ui->entry_psk->text());
+    wizard.setField("splash_page_aruba", chkArubaSplashPage->isChecked());
     wizard.setField("site", ui->siteTabs->currentIndex());
     wizard.setField("ip", currentArubaControllerIp());
     wizard.setField("user", ui->entry_user->text().trimmed());
@@ -6037,8 +6079,7 @@ void ACS_Wynn_Builder::revalidateInlineFields() {
     if (ui)
         validateNumericField(ui->entry_vlan, 1, 4094, false, "VLAN");
 
-    const bool ciscoSplash = chkCiscoSplashPage && chkCiscoSplashPage->isChecked();
-    validatePskField(ciscoPassword, !ciscoSplash);
+    validatePskField(ciscoPassword, !chkCiscoNoPassword->isChecked());
     validateNumericField(ciscoWlanId, 1, 512, true, "WLAN ID");
     validateNumericField(ciscoMaxClients, 1, 5000, true, "Max Clients");
     validateRemovalDateField();
@@ -6090,8 +6131,7 @@ void ACS_Wynn_Builder::setupInlineValidation() {
 
     if (ciscoPassword)
         connect(ciscoPassword, &QLineEdit::textChanged, this, [this]() { revalidateInlineFields(); });
-    if (chkCiscoSplashPage)
-        connect(chkCiscoSplashPage, &QCheckBox::toggled, this, [this]() { revalidateInlineFields(); });
+    connect(chkCiscoNoPassword, &QCheckBox::toggled, this, [this]() { revalidateInlineFields(); });
     if (ciscoWlanId)
         connect(ciscoWlanId, &QLineEdit::textChanged, this, [this]() { revalidateInlineFields(); });
     if (ciscoMaxClients)
