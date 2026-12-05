@@ -132,6 +132,8 @@ QString buildArubaConfig(const QString& ssid,
     const QStringList& groups,
     const ApGroupData& apData);
 
+enum class CiscoWlanSecurity { Wpa2Psk, Open, SplashPage };
+
 QString buildCiscoWlanConfig(const QString& ssid,
     const QString& vlan,
     const QString& psk,
@@ -139,7 +141,7 @@ QString buildCiscoWlanConfig(const QString& ssid,
     const QString& companyName,
     const QString& removalDate,
     const QString& maxClients,
-    bool           splashPage,
+    CiscoWlanSecurity security,
     const QStringList& groups);
 
 // ====================================================
@@ -211,7 +213,12 @@ private:
 // WIZARD PAGES
 // ====================================================
 class WizardPage1 : public QWizardPage { Q_OBJECT public: WizardPage1(QWidget* parent = nullptr); };
-class WizardPage2 : public QWizardPage { Q_OBJECT public: WizardPage2(QWidget* parent = nullptr); };
+class WizardPage2 : public QWizardPage {
+    Q_OBJECT
+public:
+    WizardPage2(QWidget* parent = nullptr);
+    bool isComplete() const override;
+};
 class WizardPageSite : public QWizardPage { Q_OBJECT public: WizardPageSite(QWidget* parent = nullptr); };
 class CiscoConnectWizardPage : public QWizardPage {
     Q_OBJECT
@@ -237,6 +244,7 @@ public:
     CiscoWizardPage1(const QStringList& interfaces,
         QString title = QString("Step 1: Cisco WLAN Details"),
         QWidget* parent = nullptr);
+    bool isComplete() const override;
 };
 class CiscoWizardPage2 : public QWizardPage {
     Q_OBJECT
@@ -475,6 +483,8 @@ private:
     QCheckBox* chk_cisco_encore = nullptr;
     QCheckBox* chk_cisco_expansion = nullptr;
     QCheckBox* chkHideSsid = nullptr;
+    QCheckBox* chkArubaNoPassword = nullptr;
+    QCheckBox* chkCiscoNoPassword = nullptr;
     QCheckBox* chkArubaSplashPage = nullptr;
     QCheckBox* chkCiscoSplashPage = nullptr;
 
@@ -492,7 +502,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-    const QString CURRENT_VERSION = "2.4.7";
+    const QString CURRENT_VERSION = "2.4.8";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);
