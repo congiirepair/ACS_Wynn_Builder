@@ -268,10 +268,31 @@ int main(int argc,char **argv) {
     tabs->setCurrentIndex(Stations); snap("stations");
     CHECK(!group->isVisible() && imports->isVisible() && buyout->isVisible());
     CHECK(checkVisibility(psk,true));
-    CHECK(window.findChild<QLineEdit*>("entry_role")->isReadOnly());
+    auto *stationRole=window.findChild<QComboBox*>("stationsRole");
+    auto *wynnRole=window.findChild<QLineEdit*>("entry_role");
+    CHECK(stationRole && stationRole->isVisible() && !stationRole->isEditable());
+    CHECK(!wynnRole->isVisible() && !role->isVisible());
+    CHECK(stationRole->count()==2 && stationRole->currentText()=="50Mbps-Per-User");
+    CHECK(stationRole->itemText(1)=="10mbps-Per-User");
     ssid->setText("Guest"); security->setCurrentText("Open");
+    CHECK(out->toPlainText().contains("50Mbps-Per-User"));
     CHECK(generate().contains("forward-mode decrypt-tunnel"));
+    CHECK(out->toPlainText().contains("initial-role \"50Mbps-Per-User\""));
+    stationRole->setCurrentIndex(1);
+    CHECK(out->toPlainText().contains("10mbps-Per-User") && !out->toPlainText().contains("50Mbps-Per-User"));
+    CHECK(generate().contains("initial-role \"10mbps-Per-User\""));
+    CHECK(out->toPlainText().contains("change-config-node /mm"));
+    CHECK(buildArubaConfig("Sample","","Open","","10Mbps-Per-User",false,false,Stations,{},checked).startsWith("! ERROR:"));
+    CHECK(buildArubaConfig("Sample","","Open","","",false,false,Stations,{},checked).contains("initial-role \"50Mbps-Per-User\""));
+    tabs->setCurrentIndex(WynnTowers);
+    CHECK(!stationRole->isVisible() && role->isVisible() && role->currentText()=="50Mbps-Per-User");
+    tabs->setCurrentIndex(Stations);
+    CHECK(stationRole->currentText()=="10mbps-Per-User");
+    reset->click();
+    CHECK(stationRole->currentText()=="50Mbps-Per-User");
+    ssid->setText("Guest"); security->setCurrentText("Open");
     tabs->setCurrentIndex(WynnEncore); snap("wynn");
+    CHECK(!stationRole->isVisible() && wynnRole->isVisible() && !wynnRole->isReadOnly());
     CHECK(generate().contains("forward-mode tunnel") && !out->toPlainText().contains("ACS_Example"));
     tabs->setCurrentIndex(WynnTowers);
     action->setCurrentIndex(GroupOnly);
@@ -629,7 +650,10 @@ int main(int argc,char **argv) {
             CHECK(tryImport(true,false,"Missing","correct") && hasGroups(1) && output->toPlainText().contains("Avignon"));
         } else {
             CHECK(hasGroups(0));
+            stationRole->setCurrentIndex(1);
             CHECK(tryImport(true,false,"DUR-Cactus") && hasGroups(1));
+            CHECK(stationRole->currentText()=="10mbps-Per-User");
+            CHECK(generate().contains("initial-role \"10mbps-Per-User\""));
             CHECK(tryImport(true,false,"Boardroom") && hasGroups(0));
         }
         QMetaObject::invokeMethod(&w,"on_btn_reset_clicked");
@@ -676,6 +700,16 @@ int main(int argc,char **argv) {
     target->initializePage(); preview->initializePage();
     CHECK(target->leIP->isReadOnly() && target->leIP->text()==data.stations.ip);
     CHECK(matchesArubaTarget(preview->configPreview->toPlainText(),Stations,data));
+    auto *wizardRole=sitePage->findChild<QComboBox*>("stationsRole");
+    CHECK(wizardRole && !wizardRole->isHidden() && !wizardRole->isEditable());
+    CHECK(preview->configPreview->toPlainText().contains("initial-role \"50Mbps-Per-User\""));
+    wizard.setField("stationsRole","10mbps-Per-User");
+    preview->initializePage();
+    CHECK(preview->configPreview->toPlainText().contains("initial-role \"10mbps-Per-User\""));
+    wizard.setField("site",WynnEncore);
+    preview->initializePage();
+    CHECK(wizardRole->isHidden() && !preview->configPreview->toPlainText().contains("10mbps-Per-User"));
+    puts("PASS Stations dropdown, role isolation, reset, import, live preview and wizard.");
     printf("PASS %d checks for Towers, deployment review, site isolation, screenshot import and coverage.\n",checks);
     return 0;
 }

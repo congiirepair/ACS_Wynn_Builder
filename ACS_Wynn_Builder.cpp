@@ -987,6 +987,19 @@ QString towersProfileName(const QString &ssid) {
 }
 #endif
 
+// Role names on Stations are case-sensitive. Its existing 10 Mbps role
+// uses a lowercase m, unlike the similarly named role on Towers.
+const QStringList kStationsRoles{"50Mbps-Per-User", "10mbps-Per-User"};
+
+QComboBox* createStationsRolePicker(QWidget* parent)
+{
+    auto* picker = new QComboBox(parent);
+    picker->setObjectName("stationsRole");
+    picker->setAccessibleName("Stations Casinos role");
+    picker->addItems(kStationsRoles);
+    return picker;
+}
+
 QComboBox* createTowersRolePicker(QWidget* parent)
 {
     auto* picker = new QComboBox(parent);
@@ -1279,8 +1292,9 @@ QString buildArubaConfig(const QString& ssid,
         return "! ERROR: Select at least one Wynn Towers AP group.";
 #endif
     const QString htProfile = profile;
-    const QString effectiveRole = target.fixedRole || role.trimmed().isEmpty()
-        ? target.role : role.trimmed();
+    const QString effectiveRole = role.trimmed().isEmpty() ? target.role : role.trimmed();
+    if (siteIdx == Stations && !kStationsRoles.contains(effectiveRole))
+        return "! ERROR: Select a valid Stations Casinos role.";
     if (siteIdx == WynnTowers && !kTowersRoles.contains(effectiveRole))
         return "! ERROR: Select a valid Wynn Towers role.";
     const QString effectiveAuth = splashPage ? "Open" : auth;
@@ -2762,6 +2776,14 @@ WizardPageSite::WizardPageSite(bool towersAvailable, QWidget* parent) : QWizardP
     l->addWidget(new QLabel("Select Property:"));
     l->addWidget(cb);
 
+    auto* stationsLabel = new QLabel("Stations Casinos role", this);
+    auto* stationsPicker = createStationsRolePicker(this);
+    stationsLabel->setBuddy(stationsPicker);
+    registerField("stationsRole", stationsPicker, "currentText", SIGNAL(currentTextChanged(QString)));
+    l->addWidget(stationsLabel);
+    l->addWidget(stationsPicker);
+    stationsLabel->hide();
+    stationsPicker->hide();
     auto* label = new QLabel("Wynn Towers role:", this);
     auto* picker = createTowersRolePicker(this);
     registerField("towersRole", picker, "currentText", SIGNAL(currentTextChanged(QString)));
@@ -2769,7 +2791,9 @@ WizardPageSite::WizardPageSite(bool towersAvailable, QWidget* parent) : QWizardP
     l->addWidget(picker);
     label->hide();
     picker->hide();
-    connect(cb, &QComboBox::currentIndexChanged, this, [label, picker](int site) {
+    connect(cb, &QComboBox::currentIndexChanged, this, [label, picker, stationsLabel, stationsPicker](int site) {
+        stationsLabel->setVisible(site == Stations);
+        stationsPicker->setVisible(site == Stations);
         label->setVisible(site == WynnTowers);
         picker->setVisible(site == WynnTowers);
     });
@@ -3280,6 +3304,7 @@ void WizardPage5::initializePage() {
     // FIX (C++ Code): Uses the shared buildArubaConfig() — no duplicated logic.
     configPreview->setPlainText(
         buildArubaConfig(ssid, vlan, auth, psk,
+            idx == Stations ? field("stationsRole").toString() :
             idx == WynnTowers ? field("towersRole").toString() : apData.target(idx).role, false,
             field("splash_page_aruba").toBool(),
             idx, selectedGroups, apData)
@@ -3724,6 +3749,10 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     network->setContentsMargins(0, 8, 0, 0);
     network->setVerticalSpacing(5);
     network->setHorizontalSpacing(12);
+    stationsRole = createStationsRolePicker(ui->card1);
+    network->addWidget(stationsRole, 6, 1);
+    stationsRole->hide();
+    connect(stationsRole, &QComboBox::currentTextChanged, this, &ACS_Wynn_Builder::updateLivePreview);
     towersRole = createTowersRolePicker(ui->card1);
     network->addWidget(towersRole, 6, 1);
     towersRole->hide();
@@ -4461,7 +4490,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         ui->entry_ip, ui->entry_user, ui->entry_ssh_pass, ciscoControllerIpField,
         ciscoControllerUserField, ciscoControllerPassField, ui->btn_test_ssh, btnCheckWlanIds,
         ui->entry_essid, ui->entry_vlan, ui->combo_auth, ui->entry_psk, ui->entry_path,
-        ui->entry_role, towersRole, chkHideSsid, chkArubaNoPassword, chkArubaSplashPage,
+        ui->entry_role, stationsRole, towersRole, chkHideSsid, chkArubaNoPassword, chkArubaSplashPage,
         ciscoCompanyName, ciscoRemovalDate, ciscoRemovalDateButton, ciscoSsid,
         ciscoWlanId, ciscoPassword, ciscoMaxClients, ciscoVlan, chkCiscoNoPassword,
         chkCiscoSplashPage, btnSelectApGroups, ui->chk_wynn_legacy, ui->chk_encore_conv,
@@ -4837,7 +4866,8 @@ void ACS_Wynn_Builder::syncTowersForm() {
     for (auto *widget:QList<QWidget*>{ui->entry_essid,ui->label_vlan,ui->entry_vlan,
           ui->label_auth,ui->combo_auth,ui->label_psk,ui->entry_psk,ui->label_role,
           chkHideSsid,chkArubaNoPassword,chkArubaSplashPage}) widget->setVisible(create);
-    ui->entry_role->setVisible(!towers && create);
+    ui->entry_role->setVisible(aruba && ui->siteTabs->currentIndex()==WynnEncore);
+    stationsRole->setVisible(aruba && ui->siteTabs->currentIndex()==Stations);
     ui->btn_remove->setVisible(aruba && !groupOnly);
     ui->btn_remove->setToolTip(towers?"Detach an ACS WLAN only. No groups or profiles will be deleted.":"Generate a removal script.");
     apGroupSelectorFrame->setVisible(!groupOnly);
@@ -4927,10 +4957,18 @@ QString ACS_Wynn_Builder::towersScript(bool detach) {
 }
 #endif
 
+QString ACS_Wynn_Builder::selectedArubaRole() const {
+    switch (ui->siteTabs->currentIndex()) {
+    case Stations: return stationsRole->currentText();
+    case WynnTowers: return towersRole->currentText();
+    default: return ui->entry_role->text().trimmed();
+    }
+}
+
 QString ACS_Wynn_Builder::buildPreviewList() {
     const int site = ui->siteTabs->currentIndex();
     const auto target = apData.target(site);
-    const QString role = site == WynnTowers ? towersRole->currentText() : ui->entry_role->text().trimmed();
+    const QString role = selectedArubaRole();
     const auto security = chkArubaSplashPage->isChecked() ? QString("Open with splash page")
         : chkArubaNoPassword->isChecked() ? QString("Open") : ui->combo_auth->currentText();
     QStringList rows;
@@ -5028,7 +5066,7 @@ QString ACS_Wynn_Builder::buildConfigScript() {
     return buildArubaConfig(ssid,
         ui->entry_vlan->text(),
         auth, psk,
-        ui->siteTabs->currentIndex() == WynnTowers ? towersRole->currentText() : ui->entry_role->text(),
+        selectedArubaRole(),
         chkHideSsid && chkHideSsid->isChecked(),
         splashPage,
         ui->siteTabs->currentIndex(),
@@ -5578,6 +5616,7 @@ void ACS_Wynn_Builder::on_btn_reset_clicked() {
     ui->entry_vlan->clear();
     ui->entry_psk->clear();
     arubaWynnRole.clear();
+    stationsRole->setCurrentText(apData.stations.role);
     towersRole->setCurrentText(apData.towers.role);
 #ifndef ACS_ROOM_WORKFLOW
     towersGroup->clear();
@@ -5749,6 +5788,7 @@ void ACS_Wynn_Builder::on_btn_wizard_clicked() {
     wizard.setField("psk", ui->entry_psk->text());
     wizard.setField("splash_page_aruba", chkArubaSplashPage->isChecked());
     wizard.setField("site", ui->siteTabs->currentIndex());
+    wizard.setField("stationsRole", stationsRole->currentText());
     wizard.setField("towersRole", towersRole->currentText());
     wizard.setField("ip", currentArubaControllerIp());
     wizard.setField("user", ui->entry_user->text().trimmed());
@@ -5765,15 +5805,17 @@ void ACS_Wynn_Builder::on_btn_wizard_clicked() {
 void ACS_Wynn_Builder::on_siteTabs_currentChanged(int index) {
     syncArubaTargetFields();
     const auto target = apData.target(index);
-    ui->label_role->setBuddy(index == WynnTowers ? static_cast<QWidget*>(towersRole) : ui->entry_role);
-    ui->entry_role->setVisible(index != WynnTowers);
+    QWidget* roleField = ui->entry_role;
+    if (index == Stations) roleField = stationsRole;
+    if (index == WynnTowers) roleField = towersRole;
+    ui->label_role->setBuddy(roleField);
+    ui->entry_role->setVisible(index == WynnEncore);
+    stationsRole->setVisible(index == Stations);
     towersRole->setVisible(index == WynnTowers);
-    ui->entry_role->setText(index == WynnEncore && !arubaWynnRole.isEmpty() ? arubaWynnRole : target.role);
-    ui->entry_role->setReadOnly(target.fixedRole);
-    ui->entry_role->setPlaceholderText(target.role);
-    ui->entry_role->setToolTip(target.fixedRole
-        ? QString("%1 uses %2. The role is fixed.").arg(siteDisplayName(index), target.role)
-        : QString());
+    if (index == WynnEncore) {
+        ui->entry_role->setText(arubaWynnRole.isEmpty() ? target.role : arubaWynnRole);
+        ui->entry_role->setPlaceholderText(target.role);
+    }
 
     // FIX (Correctness): the site tab is the Aruba target selector, so an open
     // Aruba session that points at the site we just left is no longer valid.

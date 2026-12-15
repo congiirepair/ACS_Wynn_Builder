@@ -63,7 +63,6 @@ struct ArubaTarget {
     QString path;
     QString role;
     QString forwardMode;
-    bool fixedRole = false;
 };
 
 struct ApGroupData {
@@ -79,7 +78,7 @@ struct ApGroupData {
     QStringList ciscoInterfaces;
 
     ArubaTarget wynn{ "172.25.78.148", "/md/WYNN-ENCORE-CONV", "50Mbps-Per-User", "tunnel" };
-    ArubaTarget stations{ "24.120.186.116", "/mm", "10mbps-Per-User", "decrypt-tunnel", true };
+    ArubaTarget stations{ "24.120.186.116", "/mm", "50Mbps-Per-User", "decrypt-tunnel" };
     ArubaTarget towers;
     QString ciscoControllerIp = "98.173.86.102";
 
@@ -493,6 +492,8 @@ private:
     ApGroupData apData;
     QString arubaWynnRole;
     QComboBox* towersRole = nullptr;
+    QComboBox* stationsRole = nullptr;
+    QString selectedArubaRole() const;
 #ifndef ACS_ROOM_WORKFLOW
     QComboBox* towersAction = nullptr;
     QLineEdit* towersGroup = nullptr;
@@ -512,7 +513,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-    const QString CURRENT_VERSION = "2.5.4";
+    const QString CURRENT_VERSION = "2.5.5";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);
