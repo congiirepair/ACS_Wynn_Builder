@@ -41,6 +41,30 @@ int main(int argc,char **argv) {
     auto *buyout=window.findChild<QFrame*>("buyoutOptionsFrame");
     CHECK(tabs && role && action && group && existing && out && deploy && remove && create && tabs->count()==3);
     CHECK(!window.findChild<QWidget*>("roomPanel") && !window.findChild<QWidget*>("roomSearch"));
+    const auto checkVisibility=[&](QLineEdit *field,bool visible) {
+        if (!field) return false;
+        auto *toggle=field->findChild<QAction*>("togglePasswordVisibility");
+        if (!toggle || toggle->icon().pixmap(16,16).isNull()) return false;
+        field->clear();
+        QApplication::clipboard()->setText("ExampleOnly7");
+        field->paste();
+        if (field->text()!="ExampleOnly7" || (field->displayText()==field->text())!=visible) return false;
+        toggle->trigger();
+        if ((field->displayText()==field->text())==visible || field->text()!="ExampleOnly7") return false;
+        if (!visible) toggle->trigger();
+        else {
+            toggle->trigger();
+            field->selectAll();
+            QApplication::clipboard()->clear();
+            field->copy();
+            if (QApplication::clipboard()->text()!="ExampleOnly7") return false;
+        }
+        field->clear();
+        QApplication::clipboard()->clear();
+        return (field->echoMode()==QLineEdit::Normal)==visible;
+    };
+    CHECK(checkVisibility(psk,true));
+    CHECK(checkVisibility(window.findChild<QLineEdit*>("entry_ssh_pass"),false));
     CHECK(!action->isVisible() && !group->isVisible() && imports->isVisible());
     tabs->setCurrentIndex(WynnTowers);
     snap("towers");
@@ -59,6 +83,7 @@ int main(int argc,char **argv) {
     CHECK(generate().startsWith("! ERROR:"));
     ssid->setText("Example Guest");
     psk->setText("test-key-only");
+    CHECK(psk->displayText()=="test-key-only");
     CHECK(!out->toPlainText().contains(psk->text()));
     auto plain=generate();
     CHECK(plain.contains("Unassigned WLAN") && !plain.contains("ap-group \"") && plain.contains("forward-mode tunnel"));
@@ -242,6 +267,7 @@ int main(int argc,char **argv) {
     CHECK(role->currentText()=="50Mbps-Per-User" && action->currentIndex()==NewWlan);
     tabs->setCurrentIndex(Stations); snap("stations");
     CHECK(!group->isVisible() && imports->isVisible() && buyout->isVisible());
+    CHECK(checkVisibility(psk,true));
     CHECK(window.findChild<QLineEdit*>("entry_role")->isReadOnly());
     ssid->setText("Guest"); security->setCurrentText("Open");
     CHECK(generate().contains("forward-mode decrypt-tunnel"));
@@ -251,6 +277,8 @@ int main(int argc,char **argv) {
     action->setCurrentIndex(GroupOnly);
     mode->setCurrentIndex(1); snap("cisco",860,560);
     CHECK(!action->isVisible() && !group->isVisible() && !deploy->isEnabled() && imports->isVisible());
+    auto *ciscoKey=window.findChild<QLineEdit*>("ciscoPassword");
+    CHECK(checkVisibility(ciscoKey,true));
     mode->setCurrentIndex(0); CHECK(action->isVisible() && !remove->isVisible());
     tabs->setCurrentIndex(WynnEncore); CHECK(ssid->isVisible() && remove->isVisible());
     ApGroupData data; loadWynnTowers(bundledTowersConfig(),data);
@@ -278,6 +306,31 @@ int main(int argc,char **argv) {
     auto coverageFor=[&](QString text) {
         return OrderImport::matchCoverage(OrderImport::parse(text),catalog);
     };
+    catalog.rooms.insert("Avignon","Avignon");
+    catalog.rooms.insert("Latour_1|4","Latour 1|4");
+    catalog.rooms.insert("Cristal_2|4","Cristal 2|4");
+    for (const auto &text:{"Room: Avignon 2","Venue: AVIGNON-2","Location: Avignon #2","Notes\nAvignon 2",
+                           "Avignon 2","Avignon 2 - Wi-Fi","AP Group: Avignon2","Avignon 2: Staff Wi-Fi",
+                           "Install Info #123\nSample - Avignon 2: Staff Wi-Fi","Install Info #123 Sample - Avignon 2"}) {
+        const auto result=coverageFor(text);
+        CHECK(result.groups==QStringList{"Avignon"} && result.buyouts.isEmpty());
+    }
+    CHECK(coverageFor("Room: Latour 4").groups.join(",")=="Latour_1|4");
+    CHECK(coverageFor("Room: Cristal 2").groups.join(",")=="Cristal_2|4");
+    CHECK(coverageFor("Room: Lafite 2").groups.join(",")=="Lafite_1|2|3");
+    CHECK(!coverageFor("Room: Latour 8").matched());
+    CHECK(!coverageFor("SSID: Avignon 2 Password: ExampleOnly7").matched());
+    CHECK(!coverageFor("Notes: Avignon 2, Unknown").matched());
+    catalog.rooms.insert("Other","Avignon");
+    CHECK(!coverageFor("Room: Avignon 2").matched());
+    catalog.rooms.remove("Other");
+    catalog.rooms.insert("Avignon_2","Avignon 2");
+    CHECK(coverageFor("Room: Avignon 2").groups.join(",")=="Avignon_2");
+    CHECK(!coverageFor("Room: Avignon 3").matched());
+    catalog.rooms.remove("Avignon_2");
+    catalog.rooms.insert("Latour_4|9","Latour 4|9");
+    CHECK(!coverageFor("Room: Latour 4").matched());
+    catalog.rooms.remove("Latour_4|9");
     CHECK(coverageFor(example).buyouts.join(",")=="Legacy,Expansion");
     CHECK(coverageFor("Venue: Wynn Convention & Meeting Space + Expansion").buyouts.join(",")=="Legacy,Expansion");
     CHECK(coverageFor("Encore buyout").buyouts.join(",")=="Encore");
@@ -294,6 +347,7 @@ int main(int argc,char **argv) {
     };
     const auto single=coverageFor(withNote("AP Group: Bach"));
     CHECK(single.groups.join(",")=="Bach" && single.buyouts.isEmpty());
+    CHECK(coverageFor(withNote("Room: Avignon 2")).groups.join(",")=="Avignon");
     CHECK(coverageFor(withNote("Rooms: Latour 3, Bach")).groups.join(",")=="Latour_3,Bach");
     CHECK(coverageFor(withNote("Lafite_1|2|3")).groups.join(",")=="Lafite_1|2|3");
     CHECK(!coverageFor(withNote("Room: Latour")).matched());
@@ -343,7 +397,7 @@ int main(int argc,char **argv) {
                 if (apply && apply->isEnabled()) {
                     auto *key=dialog->findChild<QLineEdit*>("importKey");
                     auto *choices=dialog->findChild<QComboBox*>("importCoverage");
-                    recognizedPreview=key && key->echoMode()==QLineEdit::Password && key->text().size()>=8
+                    recognizedPreview=key && key->echoMode()==QLineEdit::Normal && key->displayText()==key->text() && key->text().size()>=8
                         && choices && (siteIndex!=WynnTowers || choices->findData("suggest")==-1);
                     dialog->reject();
                 } else if (elapsed.elapsed()>15000) dialog->reject();
@@ -354,9 +408,40 @@ int main(int argc,char **argv) {
             CHECK(recognizedPreview && ssid->text()=="TextPaste");
             CHECK(!deploy->isEnabled());
         }
-        QApplication::clipboard()->clear();
         mode->setCurrentIndex(0);
         tabs->setCurrentIndex(WynnEncore);
+        const auto avignonOrder=QString(example).replace("Wynn Convention and Meeting Space + Expansion","Avignon 2");
+        QImage avignon(input.size(),input.format());
+        avignon.fill(Qt::white);
+        QPainter roomPainter(&avignon);
+        roomPainter.setFont(font);
+        roomPainter.drawText(avignon.rect().adjusted(25,20,-20,-20),Qt::AlignLeft|Qt::AlignTop,avignonOrder);
+        roomPainter.end();
+        QApplication::clipboard()->setImage(avignon);
+        QTimer reviewRoom;
+        QElapsedTimer started;
+        started.start();
+        bool matchedRoom=false;
+        QObject::connect(&reviewRoom,&QTimer::timeout,&window,[&]{
+            auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+            if (!dialog) return;
+            auto *apply=dialog->findChild<QPushButton*>("applyOrder");
+            auto *combo=dialog->findChild<QComboBox*>("importCoverage");
+            if (apply && apply->isEnabled() && combo) {
+                matchedRoom=combo->currentData()=="suggest" && combo->currentText()=="Avignon";
+                dialog->grab().save("avignon.png");
+                if (matchedRoom) apply->click();
+                else dialog->reject();
+            } else if (started.elapsed()>15000) dialog->reject();
+        });
+        reviewRoom.start(30);
+        ctrlV(ssid);
+        reviewRoom.stop();
+        QApplication::clipboard()->clear();
+        CHECK(matchedRoom && out->toPlainText().contains("AP groups (1)"));
+        const auto roomScript=generate();
+        CHECK(roomScript.count("\nap-group ")==1 && roomScript.contains("\nap-group \"Avignon\""));
+        puts("PASS Ctrl+V Avignon 2 screenshot -> only Avignon in the generated script.");
         OrderImport::Order recognized;
         auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input);});
         worker->start(); worker->wait(); delete worker;
@@ -389,7 +474,7 @@ int main(int argc,char **argv) {
             if(!paste || !fill) {dialog->reject();return;}
             paste->click();
             const auto *password=dialog->findChild<QLineEdit*>("importKey");
-            ok=fill->isEnabled() && password && password->echoMode()==QLineEdit::Password
+            ok=fill->isEnabled() && password && password->echoMode()==QLineEdit::Normal && password->displayText()==draft.password
                 && password->text()==draft.password && (bool(dialog->findChild<QLineEdit*>("importDate"))==cisco);
             auto *combo=dialog->findChild<QComboBox*>("importCoverage");
             ok=ok && combo;
@@ -413,6 +498,7 @@ int main(int argc,char **argv) {
         CHECK(w.findChild<QLineEdit*>("entry_psk")->text()==draft.password && !deploy->isEnabled());
         if (index==WynnEncore) {
             CHECK(legacy->isChecked() && expansion->isChecked() && !encore->isChecked() && hasGroups(59));
+            CHECK(tryImport(true,false,"Avignon 2") && hasGroups(1) && output->toPlainText().contains("Avignon"));
             CHECK(tryImport(true,false,"Bach") && hasGroups(1) && output->toPlainText().contains("Bach"));
             CHECK(!legacy->isChecked() && !expansion->isChecked() && !encore->isChecked());
             CHECK(tryImport(true,false,"Missing","keep") && hasGroups(1));
@@ -434,16 +520,24 @@ int main(int argc,char **argv) {
     action->setCurrentIndex(NewWlan);
     mode->setCurrentIndex(1);
     CHECK(import->isVisible() && tryImport(true,true));
+    CHECK(ciscoKey->displayText()==draft.password);
     CHECK(output->toPlainText().contains(draft.company) && output->toPlainText().contains(draft.removal)
           && output->toPlainText().contains(draft.ssid) && !output->toPlainText().contains(draft.password));
     CHECK(!deploy->isEnabled());
     CHECK(hasGroups(59));
     snap("order-cisco",860,560);
+    CHECK(tryImport(true,true,"Avignon 2") && hasGroups(1) && output->toPlainText().contains("Avignon"));
     CHECK(tryImport(true,true,"Latour 3") && hasGroups(1));
     CHECK(tryImport(true,true,{},"clear") && hasGroups(0));
     QWizard wizard;
     wizard.addPage(new WizardPage1);
-    wizard.addPage(new WizardPage2);
+    auto *securityPage=new WizardPage2;
+    wizard.addPage(securityPage);
+    CiscoWizardPage1 ciscoPage({}, "Cisco");
+    for (auto *page:QList<QWizardPage*>{securityPage,&ciscoPage}) {
+        auto *toggle=page->findChild<QAction*>("togglePasswordVisibility");
+        CHECK(toggle && checkVisibility(qobject_cast<QLineEdit*>(toggle->parent()),true));
+    }
     auto sitePage=new WizardPageSite(false);
     wizard.addPage(sitePage);
     CHECK(sitePage->findChild<QComboBox*>()->count()==2);

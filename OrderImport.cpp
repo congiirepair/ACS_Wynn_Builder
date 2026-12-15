@@ -1,6 +1,6 @@
 #include "OrderImport.h"
+#include "PasswordField.h"
 #include <QApplication>
-#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QSet>
@@ -24,11 +24,13 @@ static QDate dateFromOrder(QString date) {
     return QDate(parts[2].toInt()+(parts[2].size()==2 ? 2000 : 0),parts[0].toInt(),parts[1].toInt());
 }
 
-// Match entire names. A shared word (for example "Encore" or "Convention")
-// never grants coverage and a room number never expands to a ballroom.
+// Normalize Sales labels without discarding section numbers or matching
+// arbitrary words from the order.
 static QString venueKey(QString s) {
     static const QRegularExpression separators(R"([\s_\-|\x{2010}-\x{2015}]+)");
-    return s.toCaseFolded().replace(separators," ").simplified();
+    static const QRegularExpression section(R"(([a-z])\s*#?\s*([1-9][0-9]?)\.?$)");
+    s=s.toCaseFolded().replace(separators," ").simplified();
+    return s.replace(section,"\\1 \\2");
 }
 
 static QStringList buyoutNames(QString venue) {
@@ -58,13 +60,30 @@ static QStringList buyoutNames(QString venue) {
 
 Coverage matchCoverage(const Order &order,const VenueCatalog &catalog) {
     if (order.venueUncertain) return {};
-    QMap<QString,QSet<QString>> aliases;
+    QMap<QString,QSet<QString>> aliases,sections;
+    QSet<QString> divided, meetingGroups;
+    for (const auto &area:{"Legacy","Expansion","Encore"})
+        for (const auto &name:catalog.buyouts.value(area)) meetingGroups.insert(name);
+    static const QRegularExpression numbered(R"(^(.+?) ([1-9][0-9]?)$)");
+    static const QRegularExpression combined(R"(^(.+?)[_\s-]([1-9][0-9]?(?:\|(?:[1-9][0-9]?|Stage))+)$)",
+                                             QRegularExpression::CaseInsensitiveOption);
     for (auto i=catalog.rooms.cbegin();i!=catalog.rooms.cend();++i) {
         if (i.key().isEmpty() || i.key().compare("default",Qt::CaseInsensitive)==0 ||
             i.key().compare("NoAuthApGroup",Qt::CaseInsensitive)==0) continue;
         for (const QString &name:{i.key(),i.value()}) {
             const QString key=venueKey(name);
             if (!key.isEmpty()) aliases[key].insert(i.key());
+            const auto part=numbered.match(key);
+            if (part.hasMatch()) divided.insert(part.captured(1));
+            // Latour_1|4 covers both Latour 1 and Latour 4. Keep all
+            // candidates so conflicting section lists require manual review.
+            const auto group=combined.match(name);
+            if (group.hasMatch()) {
+                const auto base=venueKey(group.captured(1));
+                divided.insert(base);
+                for (const auto &section:group.captured(2).split('|'))
+                    if (section.toInt()>0) sections[base+" "+section].insert(i.key());
+            }
         }
     }
     Coverage result;
@@ -72,7 +91,19 @@ Coverage matchCoverage(const Order &order,const VenueCatalog &catalog) {
         static const QRegularExpression separator(R"((?i)\s*[,;/+&]\s*|\s+and\s+)");
         const auto parts=aliases.contains(venueKey(names))?QStringList{names}:names.split(separator);
         for (const auto &part:parts) {
-            const auto candidates=aliases.value(venueKey(part));
+            const auto key=venueKey(part);
+            auto candidates=aliases.value(key);
+            if (candidates.isEmpty()) candidates=sections.value(key);
+            if (candidates.isEmpty()) {
+                // A single unsplit meeting group can serve numbered rooms
+                // (Avignon 2 -> Avignon). Never guess a partition or buyout.
+                const auto match=numbered.match(key);
+                if (!match.hasMatch()) return false;
+                const auto base=match.captured(1);
+                if (divided.contains(base)) return false;
+                candidates=aliases.value(base);
+                if (candidates.size()!=1 || !meetingGroups.contains(*candidates.begin())) return false;
+            }
             if (candidates.size()!=1) return false;
             if (!result.groups.contains(*candidates.begin())) result.groups<<*candidates.begin();
         }
@@ -110,7 +141,8 @@ static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpe
     static const QRegularExpression room(R"((?i)^(?:please\s+)?(?:use\s+)?(?:AP[\s_-]*groups?|rooms?|meeting rooms?)\s*(?:[:=#-]\s*|\s+)(.+)$)");
     static const QRegularExpression venue(R"((?i)^(?:location|venue|coverage)\s*[:=]\s*(.+)$)");
     static const QRegularExpression title(R"(^([^:]+?)\s+[-\x{2013}\x{2014}]\s+(.+)$)");
-    static const QRegularExpression service(R"((?i):\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)\b\s*$)");
+    static const QRegularExpression bareRoom(R"((?i)^[a-z][a-z.' -]{1,48}[\s_#-]*[1-9][0-9]?\.?$)");
+    static const QRegularExpression service(R"((?i)(?::|\s+[-\x{2013}\x{2014}])\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)\b\s*$)");
     static const QRegularExpression trailingRoom(R"((?i)^(.+?)\s+(?:AP[\s_-]*group|room)(?:\s+only)?\.?$)");
     static const QRegularExpression only(R"((?i)\s+only\.?$)");
     const auto addPlace=[&](QString description) {
@@ -124,7 +156,11 @@ static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpe
         out.roomLabels<<named.captured(1).remove(service).remove(only).trimmed();
     } else if (place.hasMatch()) {
         addPlace(place.captured(1));
-    } else if (!inNotes && header.hasMatch() && (titleExpected || service.match(line).hasMatch())) {
+    } else if (service.match(line).hasMatch() && bareRoom.match(QString(line).remove(service).trimmed()).hasMatch()
+               && (!header.hasMatch() || service.match(line).capturedStart()<header.capturedStart(2))) {
+        out.roomLabels<<QString(line).remove(service).trimmed();
+    } else if (!inNotes && header.hasMatch() &&
+               (titleExpected || service.match(line).hasMatch() || bareRoom.match(header.captured(2)).hasMatch())) {
         if (out.company.isEmpty()) out.company=header.captured(1).trimmed();
         addPlace(header.captured(2));
     } else if (!inNotes && line.startsWith('+') && !out.venues.isEmpty()) {
@@ -134,6 +170,8 @@ static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpe
         if (suffix.hasMatch()) out.roomLabels<<suffix.captured(1).trimmed();
         else if (!buyoutNames(line).isEmpty()) out.venues<<line;
         else out.noteLines<<QString(line).remove(only).trimmed();
+    } else if (bareRoom.match(line).hasMatch()) {
+        out.roomLabels<<line;
     } else if (service.match(line).hasMatch() || !buyoutNames(line).isEmpty()) {
         out.venues<<QString(line).remove(service).trimmed();
     }
@@ -163,7 +201,8 @@ Order parse(const QString &text) {
             }
             out.number=id.captured(1);
             titleExpected=true;
-            continue;
+            line=line.mid(id.capturedEnd()).trimmed();
+            if (line.isEmpty()) continue;
         }
         const auto notes=heading.match(line);
         if (notes.hasMatch()) {
@@ -266,13 +305,8 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     }
     auto *ssid=entry("importSSID","SSID");
     auto *key=entry("importKey","WiFi password");
-    key->setEchoMode(QLineEdit::Password);
+    configurePasswordField(key, PasswordKind::Wifi);
     key->setPlaceholderText("Check the original order");
-    auto *show=new QCheckBox("Show WiFi password");
-    grid->addRow("",show);
-    QObject::connect(show,&QCheckBox::toggled,key,[key](bool yes){
-        key->setEchoMode(yes?QLineEdit::Normal:QLineEdit::Password);
-    });
     Coverage suggestion;
     auto *coverage=new QComboBox(fields);
     coverage->setObjectName("importCoverage");
@@ -310,7 +344,6 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
     QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     auto showDraft=[&](const Order &o) {
-        show->setChecked(false);
         suggestion=matchCoverage(o,catalog);
         coverage->clear();
         if (suggestion.matched()) {

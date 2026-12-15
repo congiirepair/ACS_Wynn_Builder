@@ -139,6 +139,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <ClInclude Include="OrderImport.h" />
+    <ClInclude Include="PasswordField.h" />
     <ClCompile Include="StarfieldBackground.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="resource.h" />

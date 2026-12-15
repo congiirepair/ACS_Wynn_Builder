@@ -4,6 +4,7 @@
 #include "RoomPanel.h"
 #endif
 #include "OrderImport.h"
+#include "PasswordField.h"
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <QClipboard>
@@ -2662,6 +2663,7 @@ namespace {
 QHBoxLayout* wlanPasswordRow(QLineEdit* password, QCheckBox*& noPassword,
     QCheckBox* splashPage, QComboBox* auth = nullptr)
 {
+    configurePasswordField(password, PasswordKind::Wifi);
     noPassword = new QCheckBox("No password", password->parentWidget());
     auto* row = new QHBoxLayout;
     row->addWidget(password, 1);
@@ -2721,7 +2723,6 @@ WizardPage2::WizardPage2(QWidget* parent) : QWizardPage(parent) {
     QComboBox* cb = new QComboBox(this);
     cb->addItems({ "WPA2-PSK", "Open" });
     QLineEdit* lp = new QLineEdit(this);
-    lp->setEchoMode(QLineEdit::Password);   // mask PSK in wizard too
     QLineEdit* lv = new QLineEdit(this);
     QCheckBox* splashPage = new QCheckBox("This WLAN uses a splash page (no password required)", this);
     registerField("auth", cb, "currentText");
@@ -2788,7 +2789,7 @@ CiscoConnectWizardPage::CiscoConnectWizardPage(ACS_Wynn_Builder* owner, QString 
     ipField = new QLineEdit(this);
     userField = new QLineEdit(this);
     passField = new QLineEdit(this);
-    passField->setEchoMode(QLineEdit::Password);
+    configurePasswordField(passField, PasswordKind::Controller);
     statusLabel = new QLabel(this);
     statusLabel->setWordWrap(true);
     connectButton = new QPushButton("Connect", this);
@@ -2876,7 +2877,6 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
     removal->setPlaceholderText("MM/DD/YYYY");
     QLineEdit* ssid = new QLineEdit(this);
     QLineEdit* password = new QLineEdit(this);
-    password->setEchoMode(QLineEdit::Password);
     QLineEdit* wlanId = new QLineEdit(this);
     wlanId->setValidator(new QIntValidator(1, 512, this));
     QLineEdit* maxClients = new QLineEdit(this);
@@ -3111,7 +3111,7 @@ WizardPageTarget::WizardPageTarget(ApGroupData data, QString explicitIp, QString
     leUser = new QLineEdit(this);
     leUser->setText(configuredUser);
     lePass = new QLineEdit(this);
-    lePass->setEchoMode(QLineEdit::Password);
+    configurePasswordField(lePass, PasswordKind::Controller);
     registerField("ip*", leIP);
     registerField("user*", leUser);
     registerField("pass*", lePass);
@@ -3719,10 +3719,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ui->gridLayoutSSH->setContentsMargins(0, 0, 0, 0);
     ui->gridLayoutSSH->setHorizontalSpacing(12);
     ui->gridLayoutSSH->setVerticalSpacing(5);
-    ui->entry_psk->setEchoMode(QLineEdit::Password);
-    ui->entry_psk->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
-    ui->entry_ssh_pass->setEchoMode(QLineEdit::Password);
-    ui->entry_ssh_pass->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
+    configurePasswordField(ui->entry_ssh_pass, PasswordKind::Controller);
     auto* network = ui->gridLayout1;
     network->setContentsMargins(0, 8, 0, 0);
     network->setVerticalSpacing(5);
@@ -4042,6 +4039,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     addCiscoField(1, 0, "SSID", ciscoSsid, "Broadcast SSID");
     addCiscoField(1, 1, "WLAN ID", ciscoWlanId, "1-512");
     addCiscoField(2, 0, "Passphrase", ciscoPassword, "At least 8 characters");
+    ciscoPassword->setObjectName("ciscoPassword");
     addCiscoField(2, 1, "Max clients", ciscoMaxClients, "10");
     chkCiscoSplashPage = new QCheckBox("Splash page (open WLAN)", ciscoDetailsFrame);
     ciscoDetailsLayout->removeWidget(ciscoPassword);
@@ -4117,13 +4115,10 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     addLogin(0, "Controller IP", ciscoControllerIpField);
     addLogin(1, "Username", ciscoControllerUserField);
     addLogin(2, "Password", ciscoControllerPassField);
-    ciscoControllerPassField->setEchoMode(QLineEdit::Password);
-    ciscoControllerPassField->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
+    configurePasswordField(ciscoControllerPassField, PasswordKind::Controller);
     connection->addWidget(ui->btn_test_ssh, 1, 3);
     ciscoLoginLayout->addLayout(connection);
 
-    ciscoPassword->setEchoMode(QLineEdit::Password);
-    ciscoPassword->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase);
     ciscoWlanId->setValidator(new QIntValidator(1, 512, this));
     ciscoMaxClients->setValidator(new QIntValidator(1, 5000, this));
     if (ciscoVlan->lineEdit()) {

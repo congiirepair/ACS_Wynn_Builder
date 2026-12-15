@@ -9,6 +9,8 @@
 		<file alias="tick.svg">icons/tick.svg</file>
 		<file alias="calendar.svg">icons/calendar.svg</file>
 		<file alias="copy.svg">icons/copy.svg</file>
+		<file alias="eye.svg">icons/eye.svg</file>
+		<file alias="eye-off.svg">icons/eye-off.svg</file>
 		<file alias="wifi.svg">icons/wifi.svg</file>
     </qresource>
 </RCC>

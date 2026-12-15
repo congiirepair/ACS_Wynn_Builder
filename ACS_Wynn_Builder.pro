@@ -6,7 +6,7 @@ INCLUDEPATH += $$PWD $$PWD/third_party/libssh/include
 LIBS += "$$PWD/third_party/libssh/lib/ssh.lib" windowsapp.lib
 # Manual Towers only. No room inventory or AP reassignment.
 SOURCES += StarfieldBackground.cpp OrderImport.cpp OrderOcr.cpp
-HEADERS += ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h
+HEADERS += PasswordField.h ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui
 RESOURCES += resource.qrc ACS_Wynn_Builder.qrc
 contains(CONFIG, offline_qa)|contains(CONFIG, qa_tests) {
