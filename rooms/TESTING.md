@@ -1,31 +1,29 @@
-# Wynn Towers Room WiFi • 2.5.9-towers.7
+# Wynn Towers Room WiFi • 2.5.9-towers.8
 
 ## Read inventory
 
 Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and password and select **Sign in**. Signing in loads inventory only. Closing Room WiFi clears the view and returns you to the Towers tab. All displayed inventory comes from the controller. Use **Refresh inventory** to reload it. Deployment requires a separate review, confirmation and sign-in.
 
-## Create a group and WLAN
+## Create a group, add a customer WLAN and move APs
 
-1. Type 3–5 digits to match any part of a room number or AP name. For example, `601` finds both Wynn `601` and Encore `60601`. Lists (`601,602`) and ranges (`601-603`) match exact room numbers. When results span groups, choose one AP group before continuing. **ACS Office** opens the office group directly.
-2. Choose **Create group + customer WLAN**. Enter **Customer Name**, SSID, VLAN, security and role. Verify the proposed group name and the WLAN list.
-3. Review the combined change. One deployment creates the new customer profiles and group and links the original WLANs and supported named profiles to that group. Original WLANs remain linked to the source group. These links share the original profiles. The customer WLAN goes only to the new group. No APs move during this operation.
-4. To use an existing unassigned WLAN in a hotel order, choose **Create group only**, then **Link unassigned WLAN**. Confirm ACS ownership before linking.
+1. Search for rooms or select **ACS Office**. A single number matches any part of a room number or AP name. Lists and ranges match exact rooms. Choose one source group.
+2. Choose **Create group + Customer WLAN + Move AP**. Enter the customer name, SSID, VLAN, security and role. Check each AP to move. Office moves are limited to one eligible AP. **Select all** in room search selects eligible online APs from the chosen group in the results.
+3. Review the new group, source WLANs, customer WLAN, selected AP names and reboot impact. Confirm and sign in once. The app creates the group and WLAN, links the original WLANs and supported named profiles, verifies the inventory, then moves the checked APs one at a time. Each move interrupts service. The original group retains its WLANs.
+4. If a group already exists, independently verify the customer, source, destination and WLANs. Choose **Use existing group and WLANs** to move checked APs without creating a group or WLAN. This can also finish a partially applied order after a fresh inventory read.
 
-## Add a WLAN directly
+## Add or remove a WLAN
 
-**Add WLAN to all of ACS_Office** affects every AP in that group. Review the affected APs and deploy one office WLAN at a time. Repeat to add more WLANs. DigiValet also uses direct group-wide WLAN links. AP moves are disabled for DigiValet.
+**Add WLAN to** names the group that receives the WLAN. It applies to every AP in that group. For a managed customer group or DigiValet, **Use an unassigned WLAN** links an existing complete profile. DigiValet never offers AP moves. Original hotel groups never offer direct changes.
 
-## Move and restore
+In ACS_Office or DigiValet, choose **Remove**, enter the exact ACS WLAN name and confirm ACS ownership and the group-wide impact. All five profiles must match and the app checks for other uses across Towers. The group and profiles remain intact.
 
-Choose **Move selected APs** for hotel rooms or **Move one AP to a customer group** for the office. Check the APs and verify the destination. **Select all** includes eligible online APs from the selected group in the current results. Office moves are limited to one AP into an empty office-derived group.
-
-To return individual APs, open **Manage orders**, choose the customer group, then **Restore selected APs**. **Detach customer WLAN** keeps all five profiles for reuse.
+In a managed customer group, choose **Remove** and select the scope. **Restore selected APs only** returns checked APs. **Detach one WLAN only** leaves its five profiles available for reuse. Removing the last customer WLAN requires restoring members first.
 
 ## Close an order
 
-On any laptop with this update, refresh inventory, open **Manage orders**, select the customer group and choose **Restore APs and delete ACS group**. Clear any room search by opening the full order. Check the complete AP list, the return group from the group code and every customer WLAN against the order. A group code is an inference. Only proceed if you can independently confirm the original assignment and ACS ownership.
+On any laptop with this update, refresh inventory, open **Manage orders**, select the customer group and choose **Remove** followed by **Restore APs and delete ACS group**. Clear any room search by opening the full order. Check the complete AP list, the return group from the group code and every customer WLAN against the order. A group code is an inference. Only proceed if you can independently confirm the original assignment and ACS ownership.
 
-The app checks Towers device coverage and configuration references before starting. After confirmation, it restores all assigned APs one at a time, verifies their return online, then detaches each exclusive customer WLAN and deletes its virtual AP, SSID, HT SSID, AAA and 802.1X profiles. The empty customer group is last. Already detached WLANs are outside the order. Original group settings and shared profiles are preserved. DigiValet and original groups are ineligible.
+The app checks Towers device coverage and configuration references before starting. After confirmation, it restores all assigned APs one at a time, verifies their return online, then detaches each exclusive customer WLAN and deletes its virtual AP, SSID, HT SSID, AAA and 802.1X profiles. The empty customer group is last. Already detached WLANs are outside the order. Original group settings and shared profiles are preserved. DigiValet and original groups cannot be deleted.
 
 A missing or unrecognized device, an offline member, shared references, mismatched settings or incomplete verification block cleanup. Changes are sequential. A stop can leave partial changes. Refresh and verify before deciding what remains.
 

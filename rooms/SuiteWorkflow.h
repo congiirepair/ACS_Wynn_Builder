@@ -30,19 +30,21 @@ struct Snapshot {
 };
 
 inline const QString officeGroup=QStringLiteral("ACS_Office");
-enum class Action { Create, Add, Move, Restore, Remove, Delete, Link, OfficeAdd, Prepare, Cleanup, Choose };
+enum class Action { Create, Add, Move, Restore, Remove, Delete, Link, OfficeAdd, Prepare, Cleanup, Deploy, DirectDetach, Choose };
 struct Request {
     Action action = Action::Create;
     QString source, customer, ssid, vlan, role, security, key, profile;
     QStringList selected;
     bool hidden = false;
     bool cleanupConfirmed = false;
+    bool rebootConfirmed = false;
+    bool ownershipConfirmed = false;
 };
 
 struct Plan {
     QString error, group, original, profile, summary;
     QStringList operations;   // Non-executable, safe for review. Never include the key.
-    // Cleanup is expanded from the complete controller inventory, never a view filter.
+    // Compound changes run as independently verified steps in review order.
     QList<Request> steps;
     bool valid() const { return error.isEmpty() && !operations.isEmpty(); }
 };

@@ -4,6 +4,7 @@
 
 class QComboBox;
 class QCheckBox;
+class QRadioButton;
 class QTreeWidget;
 class QLineEdit;
 class QLabel;
@@ -24,15 +25,18 @@ private:
     Rooms::Session server;
     QThread *task=nullptr;
     Rooms::RoomFilter roomSearch;
-    QComboBox *group,*security,*speed,*profile,*operation,*officeDest;
-    QCheckBox *hidden;
+    QComboBox *group,*security,*speed,*profile,*operation;
+    QCheckBox *hidden,*linkExisting,*useOrder;
+    QRadioButton *closeOrder,*returnAPs,*detachWlan;
+    QWidget *removeChoices;
+    QLineEdit *detachName;
     QTreeWidget *table;
     QLineEdit *loginUser,*loginPassword;
     QLineEdit *query,*customer,*ssid,*key,*vlan;
     QPushButton *read,*refreshButton,*orders,*review,*selectAll,*officeButton;
     QMap<QString,QString> observed;
     QLabel *emptyTitle,*emptyDetails;
-    QLabel *assignment,*codeLabel,*locationLabel;
+    QLabel *assignment,*codeLabel;
     QLabel *mode,*message,*count,*target,*inventory,*matches,*context;
     QWidget *header,*emptyState,*editor,*form,*buttons,*networks;
     void setMessage(const QString &,bool error=false);
@@ -40,6 +44,7 @@ private:
     void search(bool submitted);
     void display();
     void describe();
+    void clearRemovalChoice();
     void options();
     void preview();
     void manageOrders();

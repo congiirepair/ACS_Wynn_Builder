@@ -41,6 +41,7 @@ QString original(const QString &group) {
 }
 
 QString destination(const Request &r) {
+    if (r.action==Action::DirectDetach) return (r.source==officeGroup || digi(r.source))?r.source:QString();
     if (r.action==Action::OfficeAdd) return r.source==officeGroup ? officeGroup : QString();
     if (r.action==Action::Choose) return {};
     if (digi(r.source) || !original(r.source).isEmpty()) return r.source;
@@ -197,6 +198,13 @@ bool eligible(const AP &ap,const QString &source) {
         QString(encore?"E":"W") + (floor>=30?"R":"C");
 }
 
+static QStringList moveReview(const Snapshot &s,const Request &r,const QString &from,const QString &to) {
+    QStringList lines={"From\t"+from,"To\t"+to,"","Each checked AP reboots and temporarily loses service."};
+    for (const auto &name:r.selected)
+        lines<<((from==officeGroup || to==officeGroup?QString():"Room "+s.aps.value(name).room+"    ")+name+"    Online");
+    return lines;
+}
+
 Plan plan(const Snapshot &s,const Request &r) {
     Plan p;
     auto fail=[&](QString reason) { p.error=reason; return p; };
@@ -205,21 +213,46 @@ Plan plan(const Snapshot &s,const Request &r) {
     if (r.action==Action::Choose) return fail("Choose an action first.");
     if (officeAdd && r.source!=officeGroup)
         return fail("Office actions require ACS_Office as the source.");
-    const bool direct=digi(r.source) || officeAdd;
+    const bool detach=r.action==Action::DirectDetach;
+    const bool direct=digi(r.source) || officeAdd || detach;
     const bool managed=!original(r.source).isEmpty();
     p.group=destination(r);
     p.original=managed?original(r.source):r.source;
     if (!s.groups.contains(r.source) || !safeName(r.source)) return fail("Choose a known group.");
     if (digi(r.source) && !QRegularExpression(R"(^DigiValet-Villa-RM-[0-9]{3,5}\z)").match(r.source).hasMatch())
         return fail("Unknown DigiValet room group.");
-    if (!officeAdd && !customerValid(r.customer)) return fail("Use 1–16 letters, numbers or hyphens for the customer name.");
+    if (!officeAdd && !detach && !customerValid(r.customer)) return fail("Use 1–16 letters, numbers or hyphens for the customer name.");
     if (p.group.isEmpty() || (managed && customerFor(r.source)!=r.customer))
         return fail("Unsupported group or customer mismatch.");
-    if (digi(r.source) && r.action!=Action::Add && r.action!=Action::Link)
-        return fail("DigiValet uses direct WLAN links. Detach through the Towers form.");
+    if (digi(r.source) && !detach && r.action!=Action::Add && r.action!=Action::Link)
+        return fail("DigiValet uses direct WLAN links only.");
     if (!direct && !sources().contains(p.original)) return fail("Unknown original group.");
     const bool office=p.original==officeGroup;
     if (!s.groups.contains(p.original)) return fail("Original group missing. Read the controller again.");
+    if (r.action==Action::Deploy) {
+        if (managed || direct || r.selected.isEmpty()) return fail("Select online APs from one original group.");
+        auto prepare=r;
+        prepare.action=Action::Prepare;
+        prepare.selected.clear();
+        const auto setup=plan(s,prepare);
+        if (!setup.valid()) return setup;
+        auto future=s;
+        simulate(future,prepare,setup);
+        Request move;
+        move.action=Action::Move;
+        move.source=r.source;
+        move.customer=r.customer;
+        move.selected=r.selected;
+        const auto transfer=plan(future,move);
+        if (!transfer.valid()) return transfer;
+        p.profile=setup.profile;
+        p.summary="Create "+p.group+" and "+r.ssid;
+        p.operations=moveReview(s,move,r.source,setup.group);
+        p.operations<<""<<"Create group and customer WLAN"<<setup.operations
+                    <<""<<"Verify the group and WLANs, then move the checked APs.";
+        p.steps={prepare,move};
+        return p;
+    }
     if (office && r.action!=Action::Move && r.action!=Action::Restore && !r.selected.isEmpty())
         return fail("Clear the AP selection before managing WLANs.");
     if (office && (r.action==Action::Move || r.action==Action::Restore) &&
@@ -238,7 +271,7 @@ Plan plan(const Snapshot &s,const Request &r) {
         if (!add.valid()) return add;
         create.profile=add.profile;
         create.summary="Create "+create.group+" and add "+r.ssid;
-        create.operations<<""<<"New customer WLAN"<<add.operations<<("No APs will move. "+r.source+" stays unchanged.");
+        create.operations<<""<<"New customer WLAN"<<add.operations;
         return create;
     }
     const auto base=s.groups.value(p.original);
@@ -275,10 +308,11 @@ Plan plan(const Snapshot &s,const Request &r) {
     QStringList members;
     for (const auto &ap:s.aps) if (ap.group==p.group) members<<ap.name;
     const bool occupied=!members.isEmpty();
-    if (office && !officeAdd && (members.size()>1 || (r.action==Action::Move && occupied)))
+    if (office && !direct && (members.size()>1 || (r.action==Action::Move && occupied)))
         return fail("The destination group must be empty before moving one AP into it.");
     switch (r.action) {
     case Action::Choose:
+    case Action::Deploy:
     case Action::Prepare:
     case Action::Create: return fail("Unsupported operation.");
     case Action::OfficeAdd:
@@ -343,15 +377,24 @@ Plan plan(const Snapshot &s,const Request &r) {
         }
         p.summary=QString("%1 %2 %3").arg(restore?"Restore":"Move").arg(r.selected.size())
             .arg(r.selected.size()==1?"AP":"APs");
-        p.operations<<("From\t"+from)<<("To\t"+to)<<""<<"Each checked AP reboots and temporarily loses service.";
-        for (const auto &name:r.selected)
-            p.operations<<((office?QString():"Room "+s.aps.value(name).room+"    ")+name+"    Online");
+        p.operations=moveReview(s,r,from,to);
         auto wlans=base.wlans.values(); wlans.sort();
         p.operations<<" "<<"Original WLANs retained"<<wlans;
         auto additions=extra.values(); additions.sort();
         p.operations<<""<<(restore?"Customer WLANs left behind":"Customer WLANs added")<<additions;
         break;
     }
+    case Action::DirectDetach:
+        if (!r.selected.isEmpty() || !completeProfile(s,r.profile) || !target.wlans.contains(r.profile))
+            return fail("Enter the exact ACS WLAN name. All five profiles must match.");
+        for (auto it=s.groups.cbegin();it!=s.groups.cend();++it)
+            if (it.key()!=p.group && it->wlans.contains(r.profile))
+                return fail("This WLAN is shared with another group.");
+        p.profile=r.profile;
+        p.summary="Detach "+r.profile+" from "+p.group;
+        p.operations<<("All APs in "+p.group+" lose this WLAN, including offline APs.")<<members
+                    <<"Keep the group and all five profiles. No APs will move.";
+        break;
     case Action::Remove:
         if (ownerOf(s,p.group,r.profile)!=r.customer)
             return fail("Select a verified, unshared ACS WLAN for this customer.");
@@ -409,7 +452,7 @@ Plan plan(const Snapshot &s,const Request &r) {
 }
 
 QStringList commands(const Snapshot &s,const Request &r,const Plan &p) {
-    if (!p.valid() || r.action==Action::Cleanup) return {};
+    if (!p.valid() || r.action==Action::Cleanup || r.action==Action::Deploy) return {};
     QStringList lines;
     if (r.action==Action::Move || r.action==Action::Restore) {
         for (const auto &name:r.selected)
@@ -448,8 +491,8 @@ QStringList commands(const Snapshot &s,const Request &r,const Plan &p) {
         auto list=s.groups.value(p.original).wlans.values(); list.sort();
         for (const auto &v:list) lines<<"virtual-ap "+quote(v);
         lines<<"exit";
-    } else if (r.action==Action::Remove || r.action==Action::Link) {
-        lines<<"ap-group "+quote(p.group)<<(r.action==Action::Remove?"no virtual-ap ":"virtual-ap ")+quote(p.profile)<<"exit";
+    } else if (r.action==Action::Remove || r.action==Action::DirectDetach || r.action==Action::Link) {
+        lines<<"ap-group "+quote(p.group)<<(r.action==Action::Link?"virtual-ap ":"no virtual-ap ")+quote(p.profile)<<"exit";
     } else if (r.action==Action::Delete) lines<<"no ap-group "+quote(p.group);
     lines<<"end"<<"write memory";
     return lines;
@@ -483,9 +526,11 @@ void simulate(Snapshot &s,const Request &r,const Plan &p) {
     case Action::Move:
         for (const auto &n:r.selected) s.aps[n].group=r.action==Action::Move?p.group:p.original;
         break;
+    case Action::DirectDetach:
     case Action::Remove:
         s.groups[p.group].wlans.remove(p.profile);
         break;
+    case Action::Deploy:
     case Action::Cleanup:
         for (const auto &step:p.steps) {
             const auto part=plan(s,step);

@@ -17,46 +17,52 @@ Result runVerified(Transport &shell,const Session &session,const Snapshot &revie
     if (!reviewedPlan.valid()) return stop(reviewedPlan.error);
     const bool cleanup=request.action==Action::Cleanup;
     if (cleanup && !request.cleanupConfirmed) return stop("Confirm ACS ownership and the original AP group.");
-    const auto actions=cleanup?reviewedPlan.steps:QList<Request>{request};
+    const bool deploy=request.action==Action::Deploy;
+    const bool detach=request.action==Action::DirectDetach;
+    if (deploy && !request.rebootConfirmed) return stop("Confirm the checked APs and reboot impact.");
+    if (detach && !request.ownershipConfirmed) return stop("Confirm ACS owns this WLAN.");
+    const auto actions=(cleanup || deploy)?reviewedPlan.steps:QList<Request>{request};
     if (actions.isEmpty()) return stop("No verified steps.");
     QList<Request> steps;
-    QStringList cleanupAPs;
+    QStringList orderAPs;
     for (const auto &action:actions) {
         if (action.action==Action::Move || action.action==Action::Restore) {
             for (const auto &name:action.selected) {
                 auto one=action;
                 one.selected={name};
                 steps.append(one);
-                if (cleanup) cleanupAPs<<name;
+                if (cleanup || deploy) orderAPs<<name;
             }
         } else steps.append(action);
     }
-    auto onlineForCleanup=[&](const Snapshot &snapshot) {
-        for (const auto &name:cleanupAPs)
+    auto allOnline=[&](const Snapshot &snapshot) {
+        for (const auto &name:orderAPs)
             if (!snapshot.aps.value(name).up) return false;
         return true;
     };
     QSet<QString> remaining;
     for (const auto &step:actions)
         if (cleanup && step.action==Action::Remove) remaining.insert(step.profile);
+    if (detach) remaining.insert(request.profile);
     Snapshot expected=reviewed;
     for (int step=0;step<steps.size();++step) {
         const auto &one=steps.at(step);
         const bool moving=one.action==Action::Move || one.action==Action::Restore;
-        const auto item=moving?one.selected.first():one.action==Action::Delete?one.source:one.profile;
-        if (moving || cleanup)
+        const auto item=moving?one.selected.first():one.action==Action::Prepare?reviewedPlan.group:
+            one.action==Action::Delete?one.source:one.profile;
+        if (moving || cleanup || deploy)
             stepLabel=QString("%1 of %2 verified. Stopped at %3. ").arg(step).arg(steps.size()).arg(item);
         progress(QString("Checking %1 of %2").arg(step+1).arg(steps.size()));
         auto now=shell.read(session);
         if (!now.ready() && !shell.error.isEmpty()) return stop(shell.error);
         if (!unchanged(now,expected)) return stop("Inventory changed or incomplete.");
-        if (!onlineForCleanup(now)) return stop("An AP in this order is offline.");
-        if (cleanup && (step==0 || !moving)) {
+        if (!allOnline(now)) return stop("An AP in this order is offline.");
+        if (detach || (cleanup && (step==0 || !moving))) {
             progress("Verifying group and WLAN references across Towers.");
             if (!shell.exclusive(session,reviewedPlan.group,remaining)) return stop(shell.error);
             // Inventory can drift during the device reads. Recheck just before writing.
             now=shell.read(session);
-            if (!unchanged(now,expected) || !onlineForCleanup(now))
+            if (!unchanged(now,expected) || !allOnline(now))
                 return stop("Inventory changed during the ownership check.");
         }
         const auto p=plan(now,one);
@@ -101,7 +107,7 @@ Result runVerified(Transport &shell,const Session &session,const Snapshot &revie
                         if (!unchanged(check,expected) || !check.aps.value(one.selected.first()).up)
                             return stop("Destination or WLAN verification failed.");
                     }
-                    if (!onlineForCleanup(check)) return stop("An AP in this order is offline.");
+                    if (!allOnline(check)) return stop("An AP in this order is offline.");
                     expected=check; verified=true; break;
                 }
             }
