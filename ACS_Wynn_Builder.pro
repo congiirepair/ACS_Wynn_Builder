@@ -22,6 +22,7 @@ contains(CONFIG, qa_tests)|contains(CONFIG, release_checks) {
     DEFINES += ACS_FORM_CHECKS
     TARGET = TowersChecks
     contains(CONFIG, room_checks) {
+        DEFINES += ACS_ROOM_CHECKS
         TARGET = SuiteChecks
         SOURCES += tests/SuiteChecks.cpp
     } else {

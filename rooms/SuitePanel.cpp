@@ -31,7 +31,7 @@ public:
     RoomPanel *panel;
     RoomWindow(QWidget *parent,const QString &host,const QString &node):QDialog(parent) {
         setObjectName("roomWindow");
-        setWindowTitle("Wynn Towers | Room WiFi | Testing");
+        setWindowTitle("Wynn Towers | Room WiFi");
         setWindowFlag(Qt::WindowMaximizeButtonHint);
         resize(1100,710);
         auto *layout=new QVBoxLayout(this);
@@ -65,7 +65,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
       QTreeWidget#roomList::item {height:30px; padding:1px 2px;}
       QLabel#location {color:#90c5ff; font-weight:600; font-size:14px;}
       QWidget#orderForm,QScrollArea#orderScroll {background:#14191f; border:none;}
-      QPushButton#reviewOrder:enabled {background:#86c1ff;color:#102339;border:1px solid #86c1ff;}
+      QPushButton#readInventory:enabled, QPushButton#reviewOrder:enabled {background:#86c1ff;color:#102339;border:1px solid #86c1ff;}
       QPushButton#reviewOrder:hover {background:#afd7ff;}
       QPushButton#reviewOrder:focus {border-color:white;}
     )");
@@ -75,17 +75,35 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     bar->setContentsMargins(20,8,20,10); bar->setSpacing(8);
     bar->addWidget(label("Room WiFi","panelTitle"));
     bar->addSpacing(8);
-    mode=label("Sample inventory","secondary");
+    mode=label(server.host,"secondary");
     mode->setWordWrap(true);
     bar->addWidget(mode,1);
-    reset=new QPushButton("Reset sample");
     read=new QPushButton("Read controller");
+    read->setObjectName("readInventory");
     read->setToolTip("Read current AP assignments and WLAN associations. No controller changes.");
-    auto *orders=new QPushButton("Manage orders",this);
+    orders=new QPushButton("Manage orders",this);
     orders->setObjectName("manageOrders");
-    bar->addWidget(orders); bar->addWidget(reset); bar->addWidget(read);
+    refreshButton=new QPushButton("Refresh inventory");
+    connect(refreshButton,&QPushButton::clicked,read,&QPushButton::click);
+    bar->addWidget(orders); bar->addWidget(refreshButton);
     connect(orders,&QPushButton::clicked,this,[this]{manageOrders();});
     root->addLayout(bar);
+    emptyState=new QWidget;
+    auto *emptyLayout=new QVBoxLayout(emptyState);
+    emptyLayout->setContentsMargins(32,16,32,42);
+    emptyLayout->addStretch();
+    emptyTitle=label("Wynn Towers inventory","panelTitle");
+    emptyDetails=label("Load rooms, AP groups and WLANs from the controller.\nReading inventory makes no configuration changes.","secondary");
+    emptyDetails->setWordWrap(true);
+    emptyDetails->setFixedWidth(440);
+    emptyDetails->setMinimumHeight(66);
+    emptyDetails->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(emptyTitle,0,Qt::AlignHCenter);
+    emptyLayout->addWidget(emptyDetails,0,Qt::AlignHCenter);
+    read->setMinimumWidth(172);
+    emptyLayout->addWidget(read,0,Qt::AlignHCenter);
+    emptyLayout->addStretch();
+    root->addWidget(emptyState,1);
     editor=new QWidget;
     auto *columns=new QHBoxLayout(editor);
     columns->setContentsMargins(0,0,0,0); columns->setSpacing(0);
@@ -94,12 +112,16 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     left->setContentsMargins(20,8,16,10);
     left->setSpacing(8);
     auto *find=new QHBoxLayout;
-    query=field("roomSearch","Room numbers, e.g. 601, 60601 or 601-603");
+    query=field("roomSearch","Rooms, e.g. 601, 60601 or 601-603");
     query->setAccessibleName("Room numbers");
     query->setClearButtonEnabled(true);
     query->setMaxLength(1024);
     auto *lookup=new QPushButton("Find rooms");
     find->addWidget(query,1); find->addWidget(lookup);
+    officeButton=new QPushButton("ACS Office");
+    officeButton->setObjectName("officeButton");
+    officeButton->setToolTip("Show all APs in ACS_Office, including those without room numbers");
+    find->addWidget(officeButton);
     left->addLayout(find);
     matches=label("","secondary"); matches->setWordWrap(true);
     left->addWidget(matches);
@@ -118,7 +140,9 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     auto *choice=new QHBoxLayout;
     count=label("","secondary");
     choice->addWidget(count,1);
-    selectAll=new QPushButton("Select eligible");
+    selectAll=new QPushButton("Select all");
+    selectAll->setObjectName("roomSelectAll");
+    selectAll->setToolTip("Select all online APs eligible to move in the chosen group.");
     choice->addWidget(selectAll);
     left->addLayout(choice);
     assignment=label("","secondary");
@@ -126,11 +150,11 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     assignment->setWordWrap(true);
     assignment->setTextInteractionFlags(Qt::TextSelectableByMouse);
     left->addWidget(assignment);
-    left->addWidget(label("Source or managed AP group"));
+    left->insertWidget(1,label("AP group"));
     group=new QComboBox; group->setObjectName("roomGroup");
     group->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     group->setAccessibleName("Source or existing group");
-    left->addWidget(group);
+    left->insertWidget(2,group);
     inventory=label("","secondary");
     inventory->setWordWrap(true);
     inventory->setMinimumHeight(40);
@@ -143,16 +167,25 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     scroll->setObjectName("orderScroll"); scroll->setWidgetResizable(true);
     form=new QWidget; form->setObjectName("orderForm");
     auto *details=new QVBoxLayout(form); details->setContentsMargins(18,10,18,2); details->setSpacing(6);
-    details->addWidget(label("Customer order","panelTitle"));
-    customer=field("orderCustomer","Customer or order code");
-    customer->setAccessibleName("Customer or order code");
-    customer->setToolTip("Use a unique code per order. Enter 1-16 letters, digits or hyphens.");
+    details->addWidget(label("What do you want to do?","panelTitle"));
+    customer=field("orderCustomer","1–16 letters, digits or hyphens");
+    customer->setAccessibleName("Customer Name");
+    customer->setToolTip("Use a short customer name to create the group name.");
     details->addWidget(customer);
     target=label("","location"); target->setWordWrap(true);
     details->addWidget(target);
     operation=new QComboBox; operation->setObjectName("roomAction");
-    operation->setAccessibleName("Order action");
-    details->addWidget(operation);
+    operation->setAccessibleName("Action");
+    details->insertWidget(1,operation);
+    codeLabel=label("Customer Name");
+    codeLabel->setBuddy(customer);
+    details->insertWidget(2,codeLabel);
+    locationLabel=label("Destination group");
+    officeDest=new QComboBox;
+    officeDest->setObjectName("officeDestination");
+    locationLabel->setBuddy(officeDest);
+    details->insertWidget(2,locationLabel);
+    details->insertWidget(3,officeDest);
     networks=new QWidget;
     auto *grid=new QGridLayout(networks);
     grid->setContentsMargins(0,3,0,0); grid->setVerticalSpacing(4); grid->setHorizontalSpacing(8);
@@ -188,6 +221,12 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     panel->setMinimumWidth(352);
     columns->addWidget(panel,2);
 
+    connect(officeButton,&QPushButton::clicked,this,[this]{
+        query->clear(); found.clear();
+        group->setCurrentIndex(group->findData(officeGroup));
+        operation->setCurrentIndex(operation->findData(int(Action::OfficeAdd)));
+    });
+    connect(officeDest,&QComboBox::currentIndexChanged,this,[this]{describe();});
     connect(lookup,&QPushButton::clicked,this,[this]{search();});
     connect(query,&QLineEdit::returnPressed,this,[this]{search();});
     connect(query,&QLineEdit::textChanged,this,[this] {
@@ -197,22 +236,43 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         matches->setText("Find rooms or choose a group below to see its APs.");
     });
     connect(group,&QComboBox::currentIndexChanged,this,[this] {
-        key->clear();
+        key->clear(); ssid->clear(); vlan->clear();
+        { QSignalBlocker guard(customer); customer->clear(); }
         if (found.isEmpty() && group->currentIndex()>0) {
             QSignalBlocker guard(query); query->clear();
         }
         display();
     });
-    connect(customer,&QLineEdit::textChanged,this,[this]{ key->clear(); options(); });
-    connect(operation,&QComboBox::currentIndexChanged,this,[this]{describe();});
+    connect(customer,&QLineEdit::textChanged,this,[this]{ options(); });
+    connect(operation,&QComboBox::currentIndexChanged,this,[this]{
+        key->clear(); ssid->clear(); vlan->clear(); describe();
+    });
     connect(security,&QComboBox::currentTextChanged,this,[this](QString text){
         key->setEnabled(text=="WPA2-PSK");
         if (!key->isEnabled()) key->clear();
     });
     connect(table,&QTreeWidget::currentItemChanged,this,[this]{describe();});
-    connect(table,&QTreeWidget::itemChanged,this,[this]{describe();});
+    connect(table,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item){
+        auto src=group->currentData().toString();
+        if ((src==officeGroup || original(src)==officeGroup) && item->checkState(0)==Qt::Checked) {
+            QSignalBlocker block(table);
+            for (int i=0;i<table->topLevelItemCount();++i) {
+                auto *other=table->topLevelItem(i);
+                if (other!=item && other->checkState(0)==Qt::Checked) other->setCheckState(0,Qt::Unchecked);
+            }
+            table->setCurrentItem(item);
+        }
+        describe();
+    });
     connect(selectAll,&QPushButton::clicked,this,[this]{
-        const bool check=request().selected.isEmpty();
+        bool check=false;
+        for (int i=0;i<table->topLevelItemCount();++i) {
+            auto *row=table->topLevelItem(i);
+            if ((row->flags() & Qt::ItemIsUserCheckable) && row->checkState(0)!=Qt::Checked) {
+                check=true;
+                break;
+            }
+        }
         QSignalBlocker guard(table);
         for (int i=0;i<table->topLevelItemCount();++i) {
             auto *item=table->topLevelItem(i);
@@ -223,20 +283,16 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     });
     connect(review,&QPushButton::clicked,this,[this]{preview();});
     connect(read,&QPushButton::clicked,this,[this]{run(false);});
-    connect(reset,&QPushButton::clicked,this,[this]{
-        if (QMessageBox::question(this,"Load sample inventory","Discard this view and load fresh sample orders?",
-                                  QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return;
-        observed.clear(); demo=true; state=sample(); customer->clear(); key->clear(); ssid->clear(); vlan->clear();
-        speed->setCurrentIndex(2); security->setCurrentIndex(0); hidden->setChecked(false);
-        query->setText("601-603"); populate(); search();
-    });
-    state=sample(); query->setText("601-603"); populate(); search();
+    populate();
 }
 
 RoomPanel::~RoomPanel() {
     if (task) { task->requestInterruption(); task->wait(); }
 }
-void RoomPanel::focusSearch() { query->setFocus(); query->selectAll(); }
+void RoomPanel::focusSearch() {
+    if (!state.ready()) { read->setFocus(); return; }
+    query->setFocus(); query->selectAll();
+}
 
 void RoomPanel::setMessage(const QString &text,bool error) {
     message->setStyleSheet(error?"color:#ffafa3;":"color:#bdcbd9;");
@@ -246,15 +302,28 @@ void RoomPanel::setMessage(const QString &text,bool error) {
 
 void RoomPanel::populate(QString preferred) {
     QSignalBlocker block(group);
-    mode->setText(demo?"Sample inventory   ·   Offline":server.canDeploy()?"LIVE   ·   "+server.host+"   ·   "+QTime::currentTime().toString("h:mm AP"):"Controller inventory   ·   Read only");
-    mode->setStyleSheet(demo?"color:#a5cfff;":"color:#ffcb80; font-weight:600;");
-    reset->setText(demo?"Reset sample":"Use sample");
+    const bool ready=state.ready();
+    emptyState->setVisible(!ready);
+    editor->setVisible(ready);
+    orders->setVisible(ready);
+    orders->setEnabled(ready && !task);
+    refreshButton->setVisible(ready);
+    refreshButton->setEnabled(ready && !task);
+    mode->setText(!ready ? server.host+"   ·   "+server.node :
+        server.canDeploy()?"LIVE   ·   "+server.host+"   ·   "+QTime::currentTime().toString("h:mm AP"):"Controller inventory   ·   Read only");
+    mode->setStyleSheet(ready?"color:#ffcb80; font-weight:600;":"color:#bdcbd9;");
     group->clear(); group->addItem("Choose a group");
     QStringList managed,base,direct;
     for (auto i=state.groups.cbegin();i!=state.groups.cend();++i) {
         if (digi(i.key())) direct<<i.key();
         else if (sources().contains(i.key())) base<<i.key();
         else if (!original(i.key()).isEmpty()) managed<<i.key();
+    }
+    officeButton->setEnabled(state.ready() && state.groups.contains(officeGroup));
+    {
+        QSignalBlocker guard(officeDest);
+        officeDest->clear(); officeDest->addItem("Choose a destination group");
+        for (const auto &g:managed) if (original(g)==officeGroup) officeDest->addItem(g,customerFor(g));
     }
     for (auto g:managed+base+direct) group->addItem(g,g);
     group->setCurrentIndex(qMax(0,group->findData(preferred)));
@@ -277,6 +346,7 @@ void RoomPanel::display() {
     table->clear();
     const QString src=group->currentData().toString();
     const auto owner=customerFor(src);
+    const bool office=src==officeGroup || original(src)==officeGroup;
     if (!owner.isEmpty()) { QSignalBlocker guard(customer); customer->setText(owner); }
     else if (customer->isReadOnly()) { QSignalBlocker guard(customer); customer->clear(); }
     customer->setReadOnly(!owner.isEmpty());
@@ -286,22 +356,21 @@ void RoomPanel::display() {
         if (found.isEmpty() ? (src.isEmpty() || ap.group!=src) : !found.contains(ap.room)) continue;
         missing.removeAll(ap.room);
         groups.insert(ap.group);
-        auto *row=new QTreeWidgetItem(table,{ap.room,ap.name,ap.group,ap.up?"Online":"Offline"});
+        auto *row=new QTreeWidgetItem(table,{ap.room.isEmpty()?QString("—"):ap.room,ap.name,ap.group,ap.up?"Online":"Offline"});
         row->setToolTip(1,ap.name); row->setToolTip(2,ap.group);
         const auto base=owner.isEmpty()?src:original(src);
-        if (ap.group==src && (!found.isEmpty() || !owner.isEmpty()) && sources().contains(base) && eligible(ap,base)) {
-            row->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable|Qt::ItemIsUserCheckable);
-            row->setCheckState(0,Qt::Unchecked);
-        } else {
-            row->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
-            row->setToolTip(0,digi(ap.group)?"Direct WLAN only":"Check group, room and online status");
-        }
+        const bool canMove=ap.group==src && (office || !found.isEmpty() || !owner.isEmpty())
+            && sources().contains(base) && eligible(ap,base);
+        row->setData(0,Qt::UserRole,canMove);
+        row->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+        if (!canMove) row->setToolTip(0,digi(ap.group)?"Direct WLAN only":"Check the AP name, group and online status");
         row->setForeground(3,QColor(ap.up?"#a5d9c1":"#ffc490"));
     }
-    QString hint=groups.size()>1?"Mixed groups. Choose one below and review its APs separately.":
+    QString hint=office?"Office APs are listed by name. Only a move or restore requires a checkmark.":
+        groups.size()>1?"Mixed groups. Choose one below and review its APs separately.":
         groups.isEmpty()?(found.isEmpty()?"Find rooms or select an existing ACS group below.":"No matching room APs."):
         digi(src)?"DigiValet applies to the whole group. AP moves are disabled.":
-        src.isEmpty()?"Unrecognized group. Review with HN.":"Check only the APs needed for this order.";
+        src.isEmpty()?"Unrecognized group. Review with HN.":"Check the AP names and current group for this order.";
     if (!missing.isEmpty()) hint+=" Missing rooms: "+missing.mid(0,5).join(", ")+(missing.size()>5?" ...":"");
     matches->setText(hint);
     if (table->topLevelItemCount()) {
@@ -319,10 +388,13 @@ Request RoomPanel::request() const {
     r.source=group->currentData().toString();
     r.customer=customer->text().trimmed();
     r.action=Action(operation->currentData().toInt());
+    if (r.source==officeGroup && r.action==Action::Move) r.customer=officeDest->currentData().toString();
+    if (r.action==Action::OfficeAdd) r.customer.clear();
+    if (digi(r.source)) r.customer="Direct";
     r.ssid=ssid->text().trimmed(); r.security=security->currentText();
     r.vlan=vlan->text().trimmed(); r.role=speed->currentText();
     r.hidden=hidden->isChecked();
-    if (r.action==Action::Add && key->isEnabled()) r.key=key->text();
+    if ((r.action==Action::Add || r.action==Action::Prepare || r.action==Action::OfficeAdd) && key->isEnabled()) r.key=key->text();
     r.profile=profile->currentData().toString();
     for (int i=0;i<table->topLevelItemCount();++i) {
         auto *row=table->topLevelItem(i);
@@ -333,13 +405,24 @@ Request RoomPanel::request() const {
 
 void RoomPanel::options() {
     QSignalBlocker block(operation);
-    const auto r=request();
+    auto r=request();
+    r.action=Action::Create; // Derive available tasks from the newly selected group.
     const auto dest=destination(r);
     const bool direct=digi(r.source),managed=!original(r.source).isEmpty();
     const bool exists=state.groups.contains(dest);
+    const auto prior=operation->currentData();
+    const auto keep=operation->property("forGroup").toString()==r.source;
+    operation->setProperty("forGroup",r.source);
     operation->clear(); profile->clear();
-    if (!r.source.isEmpty()) {
-        if (!direct && !exists) operation->addItem("Create ACS group",int(Action::Create));
+    if (r.source==officeGroup) {
+        operation->addItem("Add WLAN to all of ACS_Office",int(Action::OfficeAdd));
+        operation->addItem("Create group + customer WLAN",int(Action::Prepare));
+        if (officeDest->count()>1) operation->addItem("Move one AP to a customer group",int(Action::Move));
+    } else if (!r.source.isEmpty()) {
+        if (!direct && !exists) {
+            operation->addItem("Create group + customer WLAN",int(Action::Prepare));
+            operation->addItem("Create group only",int(Action::Create));
+        }
         if (exists) {
             operation->addItem("Add customer WLAN",int(Action::Add));
             if (!direct) {
@@ -351,7 +434,9 @@ void RoomPanel::options() {
             if (managed) operation->addItem("Delete empty ACS group",int(Action::Delete));
         }
     }
-    operation->setEnabled(operation->count()>0);
+    if (!operation->count()) operation->addItem("Choose an AP group first",int(Action::Choose));
+    if (keep && operation->findData(prior)>=0) operation->setCurrentIndex(operation->findData(prior));
+    operation->setEnabled(operation->count()>1);
     describe();
 }
 
@@ -359,6 +444,25 @@ void RoomPanel::describe() {
     auto r=request();
     const auto dest=destination(r);
     const bool direct=digi(r.source);
+    const bool office=r.source==officeGroup || original(r.source)==officeGroup;
+    const bool moving=r.action==Action::Move || r.action==Action::Restore;
+    const bool officeMove=r.source==officeGroup && r.action==Action::Move;
+    const bool officeAdd=r.action==Action::OfficeAdd;
+    const bool prepare=r.action==Action::Prepare;
+    const bool code=!officeAdd && !officeMove && !r.source.isEmpty() && original(r.source).isEmpty() && !direct;
+    codeLabel->setVisible(code); customer->setVisible(code);
+    officeDest->setVisible(officeMove); locationLabel->setVisible(officeMove);
+    {
+        QSignalBlocker guard(table);
+        for (int i=0;i<table->topLevelItemCount();++i) {
+            auto *row=table->topLevelItem(i);
+            bool checked=moving && row->data(0,Qt::UserRole).toBool();
+            if (checked==bool(row->flags()&Qt::ItemIsUserCheckable)) continue;
+            row->setFlags(row->flags().setFlag(Qt::ItemIsUserCheckable,checked));
+            row->setData(0,Qt::CheckStateRole,checked?QVariant(int(Qt::Unchecked)):QVariant());
+        }
+    }
+    if (!moving) r.selected.clear();
     const auto focused=table->currentItem();
     QString focusBase;
     if (focused) {
@@ -366,13 +470,15 @@ void RoomPanel::describe() {
         const auto inferred=original(ap.group);
         const auto known=observed.value(ap.name)==inferred ? inferred : QString();
         const auto base=known.isEmpty()?(inferred.isEmpty()?ap.group:inferred):known;
-        const auto label=known.isEmpty()?(inferred.isEmpty()?"Source (current)":"Original (from group code)"):"Original (observed)";
+        const auto label=known.isEmpty()?"Original (from group code)":"Original (observed)";
         auto names=state.groups.value(base).wlans.values(); names.sort();
         const auto source=sources().contains(base) || digi(base);
         if (source) focusBase=base;
-        assignment->setText(ap.name+"   ·   "+(ap.up?"Online":"Offline")+"\n"+
-            (source?QString(label)+"   "+base:QString("Original group unknown"))+
-            "\nCurrent   "+ap.group);
+        QString info=ap.name+"   ·   "+(ap.up?"Online":"Offline");
+        if (!source) info+="\nOriginal group unknown";
+        else if (base!=ap.group) info+="\n"+QString(label)+"   "+base;
+        info+="\n"+QString(source && base==ap.group?"Source group   ":"Current group   ")+ap.group;
+        assignment->setText(info);
         assignment->setToolTip(names.join("\n"));
     }
     assignment->setVisible(focused!=nullptr);
@@ -380,10 +486,14 @@ void RoomPanel::describe() {
     int eligibleRows=0;
     for (int i=0;i<table->topLevelItemCount();++i)
         if (table->topLevelItem(i)->flags()&Qt::ItemIsUserCheckable) ++eligibleRows;
-    count->setText(QString("%1 APs    %2 selected").arg(table->topLevelItemCount()).arg(n));
-    selectAll->setText(n?"Clear selection":"Select eligible");
+    const int rows=table->topLevelItemCount();
+    const auto total=QString::number(rows)+(rows==1?" AP":" APs");
+    count->setText(total+QString("    %1 selected").arg(n));
+    selectAll->setText(n && n==eligibleRows?"Clear selection":"Select all");
     selectAll->setEnabled(eligibleRows>0);
-    const bool add=r.action==Action::Add;
+    selectAll->setVisible(moving && !office);
+    if (!moving) count->setText(total+" in view");
+    const bool add=r.action==Action::Add || officeAdd || prepare;
     networks->setVisible(add);
     const bool choose=r.action==Action::Remove || r.action==Action::Link;
     profile->setVisible(choose);
@@ -401,16 +511,17 @@ void RoomPanel::describe() {
         }
         profile->setCurrentIndex(qMax(0,profile->findData(prior)));
     }
-    target->setText(dest.isEmpty()?"Choose a group and enter a customer code":direct?"Direct WLAN   "+dest:
+    target->setVisible(!r.source.isEmpty() && !officeMove);
+    target->setText(officeAdd?"All APs in ACS_Office":dest.isEmpty()?"Enter a customer name to see the new group":direct?"Direct WLAN   "+dest:
         r.action==Action::Restore?"Restore to   "+original(r.source):"Destination   "+dest);
     QStringList wlans;
-    auto active=state.groups.value(state.groups.contains(dest)?dest:r.source);
+    auto active=state.groups.value(r.source);
     for (auto w:active.wlans) {
         const auto owner=ownerOf(state,dest,w);
         wlans<< (owner.isEmpty()?w:owner+" / "+state.ssids.value(w));
     }
     wlans.sort();
-    inventory->setText(wlans.isEmpty()?"WLANs appear here after group selection.":
+    inventory->setText(wlans.isEmpty()?(r.source.isEmpty()?"Choose a group to see its WLANs.":"No WLANs in this group."):
         QString("%1 WLANs    %2").arg(wlans.size()).arg(wlans.mid(0,5).join(", "))+(wlans.size()>5?" ...":""));
     inventory->setToolTip(wlans.join("\n"));
     const auto base=original(r.source).isEmpty()?r.source:original(r.source);
@@ -423,13 +534,16 @@ void RoomPanel::describe() {
     if (!r.source.isEmpty()) {
         if (r.action==Action::Move || r.action==Action::Restore) {
             reviewLines<<("Current group   "+r.source);
-            reviewLines<<QString("%1 APs will reboot, one at a time.").arg(n);
+            if (n==1) reviewLines<<"One AP will reboot and temporarily lose service.";
+            else if (n>1) reviewLines<<QString("%1 APs will reboot, one at a time.").arg(n);
             reviewLines<<QString("\nSelected APs (%1)").arg(n);
             if (n) reviewLines<<r.selected;
             else reviewLines<<"No APs selected";
             reviewLines<<"";
         }
-        reviewLines<<(direct?"Current WLANs":"Original WLANs   ·   "+base);
+        if (prepare) reviewLines<<QString("Copy %1 from %2")
+            .arg(QString::number(hotel.size())+(hotel.size()==1?" WLAN":" WLANs"),base);
+        else reviewLines<<((direct || officeAdd)?"Current WLANs":"Original WLANs   ·   "+base);
         reviewLines<<hotel;
         const auto extra=state.groups.value(dest).wlans-state.groups.value(base).wlans;
         if (!extra.isEmpty()) {
@@ -443,19 +557,32 @@ void RoomPanel::describe() {
     for (int i=0;i<table->topLevelItemCount();++i)
         if (table->topLevelItem(i)->text(2)==r.source) inResult=true;
     const bool available=state.ready() && !task && inResult;
-    review->setEnabled(available && !dest.isEmpty() && !r.customer.isEmpty());
+    review->setEnabled(available && !dest.isEmpty() && (officeAdd || !r.customer.isEmpty()) && (!moving || n>0));
     form->setEnabled(available || r.source.isEmpty());
-    review->setText(demo?"Review sample change":server.canDeploy()?"Review live change":"Preview only");
-    if (r.source.isEmpty()) setMessage("Select a group to continue.");
+    const auto verb=QMap<Action,QString>{{Action::Prepare,"group + WLAN"},{Action::OfficeAdd,"office WLAN"},
+        {Action::Create,"group creation"},{Action::Add,"new WLAN"},
+        {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Delete,"group deletion"},
+        {Action::Move,"AP move"},{Action::Restore,"AP restore"}}.value(r.action);
+    review->setText(!server.canDeploy()?"Preview only":
+        r.source.isEmpty()?"Review changes":QString("Review ")+verb);
+    if (r.source.isEmpty()) setMessage("Find a room or choose an AP group on the left.");
     else if (!inResult) setMessage("This group does not match the rooms shown. Clear the search to manage another group.",true);
+    else if (officeAdd) {
+        int members=0;
+        for (const auto &ap:state.aps) if (ap.group==officeGroup) ++members;
+        setMessage(QString("This WLAN applies to the entire group (%1), including APs that reconnect later.")
+            .arg(QString::number(members)+(members==1?" AP":" APs")));
+    }
+    else if (prepare) setMessage("One deployment creates the group, copies the listed WLAN links and adds your new WLAN. No APs move.");
+    else if (officeMove) setMessage("Choose an empty customer group and check one online AP. Only that AP will reboot.");
     else if (direct) setMessage("DigiValet only. Add or link a WLAN directly. No APs will move.");
-    else if (r.action==Action::Create) setMessage("Create a blank ACS group with the source WLANs. Add the customer WiFi before moving any APs.");
+    else if (r.action==Action::Create) setMessage("First create the group with the original WLANs. Next add a WLAN, then choose which APs to move.");
     else if (r.action==Action::Restore) setMessage("Confirm the original group with the order before restoring to "+original(r.source)+".");
     else if (r.action==Action::Move) setMessage("Check each AP before continuing. Selected APs reboot one at a time.");
     else if (r.action==Action::Delete) setMessage("Remove only a verified ACS group with no assigned APs or remaining customer WLANs.");
     else if (r.action==Action::Remove) setMessage("Confirm ACS ownership. Only the group association will be removed.");
     else if (r.action==Action::Link) setMessage("Only unassigned WLANs with five matching profiles are listed.");
-    else setMessage("Add one WLAN at a time. Use the action menu above for moves and removal.");
+    else setMessage("This adds a WLAN to the destination group. APs stay in their current groups.");
 }
 
 void RoomPanel::preview() {
@@ -463,29 +590,30 @@ void RoomPanel::preview() {
     auto p=plan(state,r);
     if (!p.valid()) { setMessage(p.error,true); return; }
     const bool moving=r.action==Action::Move || r.action==Action::Restore;
-    const bool canApply=demo || server.canDeploy();
-    QDialog dialog(this); dialog.setWindowTitle(demo?"Review sample order":"Review order"); dialog.resize(510,370);
+    const bool canApply=server.canDeploy();
+    QDialog dialog(this); dialog.setWindowTitle("Review order"); dialog.resize(510,370);
     auto *layout=new QVBoxLayout(&dialog);
     layout->addWidget(label(p.summary,"panelTitle"));
     auto *steps=new QPlainTextEdit;
     steps->setReadOnly(true);
     steps->setPlainText(p.operations.join("\n"));
     layout->addWidget(steps,1);
-    auto *hint=label(demo?"Simulation only. No controller connection.":canApply?"LIVE   "+server.host+"   "+server.node:"Read-only controller. Changes are disabled.");
+    auto *hint=label(canApply?"LIVE   "+server.host+"   "+server.node:"Read-only controller. Changes are disabled.");
     hint->setWordWrap(true); layout->addWidget(hint);
     auto *box=new QDialogButtonBox(QDialogButtonBox::Cancel);
     if (canApply) {
-        auto *apply=box->addButton(demo?"Apply to sample":moving?"Move and reboot":"Apply to Towers",QDialogButtonBox::AcceptRole);
+        auto *apply=box->addButton(moving?"Move and reboot":
+            r.action==Action::Prepare?"Create group + WLAN":r.action==Action::OfficeAdd?"Add to ACS_Office":"Apply to Towers",
+            QDialogButtonBox::AcceptRole);
         apply->setObjectName("confirmOrder");
-        if (!demo || moving || r.action==Action::Delete || r.action==Action::Remove || r.action==Action::Link) {
-            auto *confirm=new QCheckBox(moving?"I verified each AP, its original group and the reboot impact.":
-                r.action==Action::Remove || r.action==Action::Link?"I verified ACS owns this WLAN and the selected destination.":
-                "I verified the order, group and listed changes.");
-            confirm->setObjectName("verifyOrder");
-            layout->addWidget(confirm);
-            apply->setEnabled(false);
-            connect(confirm,&QCheckBox::toggled,apply,&QPushButton::setEnabled);
-        }
+        auto *confirm=new QCheckBox(r.action==Action::OfficeAdd?"I want this WLAN on every AP in ACS_Office.":
+            r.action==Action::Prepare?"I verified the new group, copied WLANs and customer WLAN.":moving?"I verified each AP, its original group and the reboot impact.":
+            r.action==Action::Remove || r.action==Action::Link?"I verified ACS owns this WLAN and the selected destination.":
+            "I verified the order, group and listed changes.");
+        confirm->setObjectName("verifyOrder");
+        layout->addWidget(confirm);
+        apply->setEnabled(false);
+        connect(confirm,&QCheckBox::toggled,apply,&QPushButton::setEnabled);
     }
     layout->addWidget(box);
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
@@ -493,20 +621,23 @@ void RoomPanel::preview() {
     connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     if (dialog.exec()!=QDialog::Accepted || !canApply) return;
     auto *confirmation=dialog.findChild<QCheckBox*>("verifyOrder");
-    if ((!demo || moving) && (!confirmation || !confirmation->isChecked())) return;
-    if (!demo) { run(true,r); return; }
-    simulate(state,r,p);
-    afterChange(r,p);
-    setMessage("Applied to sample inventory.");
+    if (!confirmation || !confirmation->isChecked()) return;
+    run(true,r);
 }
 
 void RoomPanel::afterChange(const Request &r,const Plan &p) {
     if (r.action==Action::Move) for (const auto &name:r.selected) observed[name]=p.original;
     if (r.action==Action::Restore) for (const auto &name:r.selected) observed.remove(name);
-    if (r.action==Action::Add) {key->clear();ssid->clear();}
+    if (r.action==Action::Add || r.action==Action::OfficeAdd || r.action==Action::Prepare) {
+        key->clear(); ssid->clear(); vlan->clear(); hidden->setChecked(false);
+        security->setCurrentIndex(0); speed->setCurrentIndex(2);
+    }
     populate(r.action==Action::Move?p.group:(r.action==Action::Delete||r.action==Action::Restore?p.original:r.source));
-    if ((r.action==Action::Add || r.action==Action::Link) && !digi(r.source) && original(r.source).isEmpty())
+    if ((r.action==Action::Add || r.action==Action::Link || r.action==Action::Prepare)
+        && !digi(r.source) && original(r.source).isEmpty()) {
+        if (r.source==officeGroup) officeDest->setCurrentIndex(officeDest->findData(r.customer));
         operation->setCurrentIndex(operation->findData(int(Action::Move)));
+    }
 }
 
 void RoomPanel::manageOrders() {
@@ -565,8 +696,9 @@ void RoomPanel::manageOrders() {
     customer->setText(item->text(0)); display();
 }
 
+#ifndef ACS_ROOM_CHECKS
 void RoomPanel::run(bool write,Request r) {
-    if (task || (write && (demo || !server.canDeploy() || !plan(state,r).valid()))) return;
+    if (task || (write && (!server.canDeploy() || !plan(state,r).valid()))) return;
     QDialog dialog(this);
     dialog.setWindowTitle(write?"Confirm live deployment":"Read Towers inventory");
     auto *layout=new QFormLayout(&dialog);
@@ -587,10 +719,11 @@ void RoomPanel::run(bool write,Request r) {
     auto login=server; login.username=user->text().trimmed(); login.password=password->text();
     password->clear();
     auto result=std::make_shared<Result>();
-    read->setEnabled(false); reset->setEnabled(false); editor->setEnabled(false);
+    read->setEnabled(false); refreshButton->setEnabled(false); orders->setEnabled(false); editor->setEnabled(false);
+    emptyTitle->setText("Reading Wynn Towers inventory…");
+    emptyDetails->setText("Retrieving access points, AP groups and WLANs.");
     mode->setText(write?"LIVE   Checking assignments...":"Reading controller inventory...");
     if (!write) setMessage("Reading inventory only. No changes will be sent.");
-    if (demo) observed.clear();
     const auto change=write?plan(state,r):Plan{};
     auto report=[this](QString status){
         QMetaObject::invokeMethod(this,[this,status]{mode->setText(status);},Qt::QueuedConnection);
@@ -600,8 +733,7 @@ void RoomPanel::run(bool write,Request r) {
     });
     connect(task,&QThread::finished,this,[this,result,r,write,change]{
         task->deleteLater(); task=nullptr;
-        read->setEnabled(true); reset->setEnabled(true); editor->setEnabled(true);
-        demo=false;
+        read->setEnabled(true); editor->setEnabled(true);
         state=result->ok?result->inventory:Snapshot();
         for (auto it=observed.begin();it!=observed.end();) {
             if (original(state.aps.value(it.key()).group)!=it.value()) it=observed.erase(it);
@@ -613,9 +745,15 @@ void RoomPanel::run(bool write,Request r) {
             ssid->clear(); customer->clear(); query->clear(); found.clear();
             populate();
         }
-        if (!result->ok) mode->setText(write?"Stopped   ·   Read controller again":"Inventory unavailable");
+        if (!result->ok) {
+            emptyTitle->setText(write?"Deployment stopped":"Inventory unavailable");
+            emptyDetails->setText(result->message);
+            read->setFocus();
+        }
         if (write && !result->ok) QMessageBox::warning(this,"Towers change stopped",result->message);
-        setMessage(result->message,!result->ok);
+        if (write && result->ok) setMessage("Change verified. "+message->text());
+        else setMessage(result->message,!result->ok);
     });
     task->start();
 }
+#endif

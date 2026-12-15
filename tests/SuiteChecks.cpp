@@ -8,6 +8,46 @@ using namespace Rooms;
 static int checks;
 #define CHECK(x) do {++checks; if (!(x)) {fprintf(stderr,"FAIL %d %s\n",__LINE__,#x);return 1;}} while(false)
 
+#ifndef ACS_ROOM_CHECKS
+#error The room checks must use the isolated controller fixture
+#endif
+static Snapshot sample() {
+    Snapshot s;
+    for (auto i=sources().cbegin();i!=sources().cend();++i) {
+        s.groups[i.key()].wlans={"Hotel-Guest-"+i.value(),"Hotel-Services","Hotel-Safety"};
+        if (i.value().startsWith("W")) s.groups[i.key()].wlans.insert("Hotel-Minibar");
+    }
+    auto add=[&](QString token,QString group,bool online=true) {
+        QString name="LAB-"+token;
+        s.aps[name]={name,group,roomNumber(name),online};
+        if (digi(group)) s.groups[group].wlans={"Hotel-Villa","Hotel-Services"};
+    };
+    add("RM0601A",sources().key("WC")); add("RM0601B",sources().key("WC"));
+    add("RM0602",sources().key("WC")); add("RM0603",sources().key("WC"),false);
+    add("RM2901",sources().key("WC")); add("RM3001",sources().key("WR"));
+    add("RM60602",sources().key("EC")); add("RM63002",sources().key("ER"));
+    add("RM60601A","DigiValet-Villa-RM-60601"); add("RM60601B","DigiValet-Villa-RM-60601");
+    add("VILLA-205-LR","DigiValet-Villa-RM-205"); add("VILLA-205-HALL",sources().key("FV"));
+    add("RM0604","Unclassified");
+    s.groups[officeGroup].wlans={"Office-Staff","Office-Devices"};
+    add("OFFICE-01",officeGroup); add("OFFICE-02",officeGroup);
+    add("OFFICE-03",officeGroup,false);
+    return s;
+}
+
+// The test runner supplies its own controller instead of linking the deployment UI transport.
+void RoomPanel::run(bool write,Request r) {
+    if (!write) {
+        state=sample();
+        populate();
+        return;
+    }
+    auto p=plan(state,r);
+    if (!p.valid()) return;
+    simulate(state,r,p);
+    afterChange(r,p);
+}
+
 static QString fixture(const Snapshot &state) {
     QStringList result;
     for(auto i=state.groups.cbegin();i!=state.groups.cend();++i) {
@@ -239,7 +279,7 @@ int main(int argc,char** argv) {
     r.profile=direct.profile; r.action=Action::Remove;
     CHECK(!plan(s,r).valid());
     for (auto site:sources().keys()) {
-        r.action=Action::Create;r.source=site;
+        r.action=Action::Create; r.source=site; r.selected.clear();
         auto p=plan(s,r);CHECK(p.valid() && original(p.group)==site);
         auto area=sample();
         auto order=r;
@@ -274,6 +314,64 @@ int main(int argc,char** argv) {
         r.customer=invalid;CHECK(!plan(s,r).valid());
     }
 
+    auto office=sample();
+    Request seed; seed.source=officeGroup; seed.action=Action::OfficeAdd;
+    seed.role=roles().at(2); seed.security="Open"; seed.vlan="205";
+    for (auto name:{"Office First","Office Second"}) {
+        seed.ssid=name;
+        auto addOffice=plan(office,seed);
+        CHECK(addOffice.valid() && addOffice.group==officeGroup);
+        auto script=commands(office,seed,addOffice);
+        CHECK(script.contains("ap-group \"ACS_Office\"") && !script.join("\n").contains("ap-regroup"));
+        simulate(office,seed,addOffice);
+    }
+    seed.source=sources().key("WC"); CHECK(!plan(office,seed).valid());
+    seed.source=officeGroup;
+    for (auto source:sources().keys()) {
+        auto prep=seed;
+        prep.customer="Lab"; prep.action=Action::Prepare; prep.ssid="New Customer"; prep.source=source;
+        auto before=office;
+        before.groups[source].settings<<"ap-system-profile \"Lab System\"";
+        auto combined=plan(before,prep);
+        CHECK(combined.valid() && combined.group=="ACS_Lab_"+sources().value(source));
+        auto script=commands(before,prep,combined);
+        CHECK(script.count("configure terminal")==1 && script.count("write memory")==1);
+        CHECK(script.last()=="write memory" && script.contains("ap-system-profile \"Lab System\""));
+        CHECK(script.contains("wlan virtual-ap \"New Customer\"") && script.contains("virtual-ap \"New Customer\""));
+        CHECK(script.filter(QRegularExpression("^ap-group ")).size()==1 && script.contains("ap-group \""+combined.group+"\""));
+        CHECK(!script.contains("ap-group \""+source+"\"") && script.filter("ap-regroup").isEmpty());
+        for (const auto &w:before.groups[source].wlans) CHECK(script.count("virtual-ap \""+w+"\"")==1);
+        auto after=before;
+        simulate(after,prep,combined);
+        CHECK(after.groups[source]==before.groups[source]);
+        CHECK(after.groups[combined.group].wlans==before.groups[source].wlans+QSet<QString>{"New Customer"});
+        CHECK(!plan(after,prep).valid());
+        MockShell verified{{before,after}};
+        CHECK(runVerified(verified,live,before,prep,quiet).ok);
+        CHECK(verified.writes.first()=="cd /md/WYNN-ENCORE" && verified.writes.mid(1)==script);
+        auto newer=before; newer.groups[source].wlans.insert("Changed");
+        MockShell changed{{newer}};
+        CHECK(!runVerified(changed,live,before,prep,quiet).ok && changed.writes.isEmpty());
+        MockShell partialWrite{{before}};
+        partialWrite.failAt=5;
+        CHECK(!runVerified(partialWrite,live,before,prep,quiet).ok && partialWrite.writes.size()==5);
+        if (source==officeGroup) {
+            prep.action=Action::Move;
+            prep.selected={"LAB-OFFICE-01","LAB-OFFICE-02"}; CHECK(!plan(after,prep).valid());
+            prep.selected={"LAB-OFFICE-03"}; CHECK(!plan(after,prep).valid());
+            prep.selected={"LAB-RM0601A"}; CHECK(!plan(after,prep).valid());
+            prep.selected={"LAB-OFFICE-01"};
+            auto change=plan(after,prep); CHECK(change.valid());
+            simulate(after,prep,change);
+            prep.selected={"LAB-OFFICE-02"}; CHECK(!plan(after,prep).valid());
+            prep.selected={"LAB-OFFICE-01"}; prep.action=Action::Restore; prep.source=combined.group;
+            auto undo=plan(after,prep); CHECK(undo.valid() && undo.original==officeGroup);
+            simulate(after,prep,undo);
+            CHECK(after.aps["LAB-OFFICE-01"].group==officeGroup);
+        }
+    }
+    auto noOffice=sample(); noOffice.groups.remove(officeGroup);
+    CHECK(!plan(noOffice,seed).valid() && parse(inventory(noOffice),fixture(noOffice)).ready());
     ACS_Wynn_Builder w;
     w.show();
     app.processEvents();
@@ -299,7 +397,13 @@ int main(int argc,char** argv) {
     auto *op=w.findChild<QComboBox*>("roomAction");
     auto *review=w.findChild<QPushButton*>("reviewOrder");
     auto *groups=w.findChild<QComboBox*>("roomGroup");
-    CHECK(table && table->isVisible() && table->topLevelItemCount()==4);
+    auto *read=w.findChild<QPushButton*>("readInventory");
+    CHECK(read && read->isVisible() && table && table->topLevelItemCount()==0);
+    CHECK(!review->isEnabled() && !w.findChild<QPushButton*>("officeButton")->isEnabled());
+    CHECK(!room->windowTitle().contains("Testing"));
+    snap("empty");
+    read->click(); app.processEvents();
+    CHECK(table->isVisible() && table->topLevelItemCount()==0 && query->text().isEmpty());
     auto find=[&](QString rooms) {query->setText(rooms);query->returnPressed();app.processEvents();};
     query->clear();
     groups->setCurrentIndex(groups->findData(sources().key("WC")));
@@ -329,15 +433,20 @@ int main(int argc,char** argv) {
         app.processEvents();
         return opened;
     };
-    CHECK(apply(false) && op->currentData().toInt()==int(Action::Create));
-    CHECK(apply(true) && op->currentData().toInt()==int(Action::Add));
+    CHECK(op->currentData().toInt()==int(Action::Prepare));
     w.findChild<QLineEdit*>("orderSSID")->setText("Summit Guest");
     w.findChild<QLineEdit*>("orderVlan")->setText("205");
     w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
     snap("order"); snap("small",860,560);
+    CHECK(apply(false) && groups->findData("ACS_Summit_WC")==-1);
     CHECK(apply(true) && op->currentData().toInt()==int(Action::Move));
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     table->topLevelItem(1)->setCheckState(0,Qt::Checked);
+    auto *all=w.findChild<QPushButton*>("roomSelectAll");
+    CHECK(all && all->text()=="Select all");
+    all->click();
+    CHECK(table->topLevelItem(2)->checkState(0)==Qt::Checked && table->topLevelItem(3)->checkState(0)!=Qt::Checked);
+    table->topLevelItem(2)->setCheckState(0,Qt::Unchecked);
     snap("move");
     CHECK(apply(false) && groups->currentData().toString()==sources().key("WC"));
     CHECK(apply(true) && groups->currentData().toString()=="ACS_Summit_WC");
@@ -370,6 +479,33 @@ int main(int argc,char** argv) {
     CHECK(apply(true));
     op->setCurrentIndex(op->findData(int(Action::Delete)));
     CHECK(apply(true) && groups->findData("ACS_Summit_WC")==-1);
+    auto *officeButton=w.findChild<QPushButton*>("officeButton");
+    CHECK(officeButton && officeButton->isEnabled()); officeButton->click();
+    CHECK(groups->currentData().toString()==officeGroup && table->topLevelItemCount()==3);
+    CHECK(op->currentData().toInt()==int(Action::OfficeAdd) && !cust->isVisible());
+    auto enter=[&](QString ssid) {
+        w.findChild<QLineEdit*>("orderSSID")->setText(ssid);
+        w.findChild<QLineEdit*>("orderVlan")->setText("205");
+        w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
+    };
+    enter("Office First"); snap("office");
+    CHECK(apply(true) && groups->currentData().toString()==officeGroup);
+    enter("Office Second"); CHECK(apply(true));
+    op->setCurrentIndex(op->findData(int(Action::Prepare)));
+    CHECK(cust->isVisible());
+    cust->setText("Summit"); enter("Summit Guest 2"); snap("officeOrder"); snap("officeSmall",860,560);
+    CHECK(apply(false) && groups->findData("ACS_Summit_OF")==-1);
+    CHECK(apply(true) && op->currentData().toInt()==int(Action::Move));
+    CHECK(!all->isVisible() && !review->isEnabled());
+    table->topLevelItem(0)->setCheckState(0,Qt::Checked);
+    table->topLevelItem(1)->setCheckState(0,Qt::Checked);
+    CHECK(table->topLevelItem(0)->checkState(0)!=Qt::Checked && review->isEnabled());
+    snap("officeMove");
+    CHECK(apply(true) && groups->currentData().toString()=="ACS_Summit_OF");
+    CHECK(table->topLevelItemCount()==1 && table->topLevelItem(0)->text(1)=="LAB-OFFICE-02");
+    op->setCurrentIndex(op->findData(int(Action::Restore)));
+    table->topLevelItem(0)->setCheckState(0,Qt::Checked);
+    CHECK(apply(true) && groups->currentData().toString()==officeGroup);
     room->reject();
     site->setCurrentIndex(WynnEncore);
     CHECK(!button->isVisible());

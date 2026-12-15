@@ -29,7 +29,8 @@ struct Snapshot {
     bool ready() const { return error.isEmpty() && !aps.isEmpty() && !groups.isEmpty(); }
 };
 
-enum class Action { Create, Add, Move, Restore, Remove, Delete, Link };
+inline const QString officeGroup=QStringLiteral("ACS_Office");
+enum class Action { Create, Add, Move, Restore, Remove, Delete, Link, OfficeAdd, Prepare, Choose };
 struct Request {
     Action action = Action::Create;
     QString source, customer, ssid, vlan, role, security, key, profile;
@@ -54,7 +55,6 @@ QString customerFor(const QString &group);
 QString destination(const Request &r);
 bool completeProfile(const Snapshot &s, const QString &profile);
 QString ownerOf(const Snapshot &s, const QString &group, const QString &profile);
-Snapshot sample();
 Snapshot parseDatabase(const QString &database);
 Snapshot parse(const QString &database, const QString &config);
 Plan plan(const Snapshot &s, const Request &r);

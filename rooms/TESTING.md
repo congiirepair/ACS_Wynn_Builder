@@ -1,23 +1,33 @@
-# Wynn Towers Room WiFi • 2.5.9-testing.2
+# Wynn Towers Room WiFi • 2.5.9-testing.3
 
-This Windows testing build can change the live controller. Keep it in a separate directory. The usual manual Aruba and Cisco tools remain active. Only the Room WiFi window starts with simulated data.
+## Read inventory
 
-## Rehearse an order
+Open **Aruba → Wynn Towers → Room WiFi**. Select **Read controller** and sign in. The screen starts empty. All displayed inventory comes from the controller. Use **Refresh inventory** to reload it. Deployment requires a separate review, confirmation and sign-in.
 
-1. Choose **Aruba → Wynn Towers → Room WiFi**. Check that the top bar says **Sample inventory**. Search for `601-603` and enter `Summit` as the order code.
-2. Review the source WLANs. Create `ACS_Summit_WC`. The new group references the original hotel WLANs and supported named profiles. It leaves the source group in place.
-3. Add a customer WLAN with test data, or link an unassigned WLAN with matching profile names after confirming ACS ownership. New WLAN profile names follow the SSID. Choose the VLAN for the order and verify the role.
-4. Choose **Move selected APs** and check the two APs for room 601. Leave 602 unchecked. Room 603 is offline. Review the AP names, destination, original WLANs and customer WLANs. Cancel once, then repeat and confirm. Only the two checked assignments should change.
-5. Open **Manage orders**. Choose Summit, select **Restore selected APs**, check the APs and review their original group. After restoring, reopen the order to detach the customer WLAN and delete the empty group. Detaching preserves the WLAN profiles on the controller.
-6. Try 2901 and 3001 for Wynn, 60602 and 63002 for Encore, and 205 for a mixed villa. Enter the complete room number, including the Encore prefix. Sample 60601 is a DigiValet group. A direct link affects the entire group and leaves its APs in place.
+## Create a group and WLAN
 
-## Live validation
+1. Search for room numbers, including the full Encore prefix, or choose **ACS Office**. Check the AP names and source group. Work with one source group at a time.
+2. Choose **Create group + customer WLAN**. Enter **Customer Name**, SSID, VLAN, security and role. Verify the proposed group name and the WLAN list.
+3. Review the combined change. One deployment creates the new customer profiles and group and links the original WLANs and supported named profiles to that group. Original WLANs remain linked to the source group. These links share the original profiles. The customer WLAN goes only to the new group. No APs move during this operation.
+4. To use an existing unassigned WLAN in a hotel order, choose **Create group only**, then **Link unassigned WLAN**. Confirm ACS ownership before linking.
 
-Start with an isolated spare AP and an approved test window. Live operation has only been exercised against simulated replies. Check the SSH host key through your normal verified process. **Read controller** requests a separate sign-in. The app reads the AP database under `/mm` and effective configuration under `/md/WYNN-ENCORE`. It keeps inventory in memory. All room changes target `/md/WYNN-ENCORE`.
+## Add a WLAN directly
+
+**Add WLAN to all of ACS_Office** affects every AP in that group. Review the affected APs and deploy one office WLAN at a time. Repeat to add more WLANs. DigiValet also uses direct group-wide WLAN links. AP moves are disabled for DigiValet.
+
+## Move and restore
+
+Choose **Move selected APs** for hotel rooms or **Move one AP to a customer group** for the office. Check the APs and verify the destination. **Select all** includes eligible online APs from the selected group in the current results. Office moves are limited to one AP into an empty office-derived group.
+
+Open **Manage orders** to restore APs. Choose **Restore selected APs** and confirm the original group. After restoring, detach customer WLANs and remove the empty ACS group if needed. Detaching preserves WLAN profiles.
+
+## Operational limits
+
+The app reads the AP database under `/mm` and effective configuration under `/md/WYNN-ENCORE`. It keeps inventory in memory. All room changes target `/md/WYNN-ENCORE`.
 
 The reader shows each stage, elapsed seconds and bytes received. Large reads allow up to five minutes while data arrives, with a 45-second idle limit. A timeout or incomplete prompt leaves the inventory unavailable. Report only the stage and error message. Never paste the configuration, credentials or AP database.
 
-Use a unique order code of 1–16 letters, digits or hyphens. Work with one source group at a time. WC and WR identify Wynn Catwalk and Roof, EC and ER identify Encore Catwalk and Roof, and FV identifies Fairway Villa. The app distinguishes a source observed during a move from one inferred from an ACS group name on another PC. Confirm the original group independently before restoring. The WLAN list reflects the source at the most recent read. There is no historical archive.
+Use a unique customer name of 1–16 letters, digits or hyphens. Work with one source group at a time. WC and WR identify Wynn Catwalk and Roof, EC and ER identify Encore Catwalk and Roof, FV identifies Fairway Villa and OF identifies ACS_Office. The app distinguishes a source observed during a move from one inferred from an ACS group name on another PC. Confirm the original group independently before restoring. The WLAN list reflects the source at the most recent read. There is no historical archive.
 
 Review each live operation, check the confirmation box and sign in to deploy. Each move or restore reboots the AP and temporarily interrupts service. The app checks the assignment twice while online, then checks the group and WLAN inventory before continuing. It cannot confirm guest connectivity, radio behavior or application access. Verify those separately.
 
