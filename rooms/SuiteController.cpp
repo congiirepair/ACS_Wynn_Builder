@@ -22,7 +22,7 @@ bool InventoryFilter::consume(const QByteArray &part) {
     static const QRegularExpression bare(R"(^[A-Za-z0-9_.:-]+\z)");
     static const QRegularExpression quoted(R"rx(^"[^"\x00-\x1f]+"\z)rx");
     static const QRegularExpression ansi(R"(\x1B\[[0-9;?]*[A-Za-z])");
-    pending+=part;
+    pending+=QByteArray(part).replace('\r','\n');
     qsizetype start=0;
     for (;;) {
         const auto split=pending.indexOf('\n',start);
@@ -52,12 +52,75 @@ bool InventoryFilter::consume(const QByteArray &part) {
     return pending.size()<65536;
 }
 
+ControllerReply::ControllerReply(const QString &command) {
+    opening=command.isEmpty();
+    config=command=="show configuration effective";
+    database=command=="show ap database";
+    if (opening) stage="Opening prompt";
+    else if (database) stage="AP database";
+    else if (config) stage="Effective configuration";
+    else if (command=="cd /mm") stage="Selecting /mm";
+    else if (command=="cd /md/WYNN-ENCORE") stage="Selecting Wynn Towers";
+    else if (command=="no paging") stage="Disabling paging";
+    else stage="Deployment command";
+}
+
+QString ControllerReply::status(qint64 elapsed) const {
+    return QString("%1 · %2 s · %3 bytes").arg(stage).arg(elapsed/1000).arg(received);
+}
+
+bool ControllerReply::append(const QByteArray &part,qint64 elapsed) {
+    if (part.isEmpty()) return true;
+    lastData=elapsed;
+    received+=part.size();
+    if (received>32*1024*1024) error=stage+" exceeded the inventory limit.";
+    else {
+        output+=part;
+        if (config && output.size()>4096) output=output.right(4096);
+        static const QRegularExpression more(R"((?:^|[\s\x08])--More--(?:\s|$))",QRegularExpression::CaseInsensitiveOption);
+        if (more.match(QString::fromUtf8(output.right(256))).hasMatch())
+            error=stage+" stopped at a paging prompt. Check session permissions.";
+        else if (config && !filter.consume(part))
+            error="Effective configuration is incomplete or in an unrecognized format.";
+    }
+    return error.isEmpty();
+}
+
+bool ControllerReply::complete(const QString &node,bool localEdit,qint64 elapsed) {
+    if (!error.isEmpty()) return false;
+    const bool bulk=database || config;
+    if (elapsed>=(bulk?300000:45000) || (bulk && elapsed-lastData>=45000)) {
+        const QString why=!received ? "No data received." :
+            elapsed-lastData>=45000 ? "No final prompt after 45 s idle." :
+            bulk ? "Read exceeded five minutes." : "Expected prompt missing.";
+        error=status(elapsed)+". "+why;
+        return false;
+    }
+    // Let split terminal redraws settle. Silence never counts as an acknowledgement.
+    if (!received || elapsed-lastData<250) return false;
+    const auto prompt=roomPrompt(QString::fromUtf8(output.right(512)),opening);
+    if (prompt.node.isEmpty()) return false;
+    if (!node.isEmpty() && prompt.node!=node)
+        error=stage+" returned an unexpected node. Check the controller hierarchy.";
+    else if (prompt.pending && !localEdit)
+        error=stage+" shows outstanding changes. Check with HN before continuing.";
+    else {
+        static const QRegularExpression refusal(
+            R"((?:^|\n)\s*(?:%|error\b|invalid (?:input|command|parameter)|access denied|permission denied|authorization failed|unknown command|incomplete command|failed\b|warning\b|cannot\b|command failed|.*\bdoes not exist\b)|--More--)",
+            QRegularExpression::CaseInsensitiveOption);
+        if (QString::fromUtf8(output).replace('\r','\n').contains(refusal))
+            error=stage+" failed. Check command permissions and paging.";
+    }
+    return error.isEmpty();
+}
+
 namespace {
 struct Shell {
     ssh_session ssh=ssh_new();
     ssh_channel ch=nullptr;
     QString error;
-    Shell()=default;
+    Report progress;
+    explicit Shell(Report report):progress(report) {}
     Shell(const Shell&)=delete;
     ~Shell() {
         if (ch) { ssh_channel_close(ch); ssh_channel_free(ch); }
@@ -67,8 +130,8 @@ struct Shell {
     bool interrupted() { return QThread::currentThread()->isInterruptionRequested(); }
 
     bool command(const QString &line, QString *result=nullptr, const QString &node={}, bool localEdit=false) {
-        const bool inventory=line=="show configuration effective";
-        InventoryFilter filter;
+        ControllerReply reply(line);
+        if (progress) progress(reply.stage+"...");
         if (!error.isEmpty() || interrupted()) return fail("Stopped. Refresh the controller before continuing.");
         if (!line.isEmpty()) {
             QByteArray data=(line+"\n").toUtf8();
@@ -77,38 +140,32 @@ struct Shell {
             if (sent!=data.size()) return fail("Incomplete SSH write. Check controller state before retrying.");
         }
         QElapsedTimer timer; timer.start();
-        QByteArray output;
-        static const QRegularExpression prompt(
-            R"rx((?:^|\n)\s*\([^()\r\n]{1,60}\)\s*([*^~]{0,3})\s*\[([^\]\r\n]+)\]\s*(?:\((?:[^()"\r\n]|"[^"\r\n]*")+\)\s*)?#(?:[ \t\x08]*#)?\s*\z)rx");
-        qsizetype received=0;
-        static const QRegularExpression refusal(
-            R"((?:^|\n)\s*(?:%|error\b|invalid (?:input|command|parameter)|access denied|permission denied|authorization failed|unknown command|incomplete command|failed\b|warning\b|cannot\b|command failed|.*\bdoes not exist\b)|--More--)",
-            QRegularExpression::CaseInsensitiveOption);
-        while (timer.elapsed()<45000 && !interrupted()) {
+        qint64 lastReport=0;
+        bool prompted=false;
+        while (!interrupted()) {
             char buf[32768];
-            int n=ssh_channel_read_timeout(ch,buf,sizeof(buf),0,300);
-            if (n==SSH_ERROR || ssh_channel_is_eof(ch)) break;
-            if (n<=0) continue;
-            received+=n;
-            if (received>32*1024*1024) return fail("Controller reply exceeds the inventory limit.");
-            if (inventory && !filter.consume(QByteArray(buf,n))) return fail("Incomplete or unrecognized controller inventory.");
-            output.append(buf,n);
-            if (inventory && output.size()>4096) output=output.right(4096);
-            auto tail=QString::fromUtf8(output.right(512)).remove('\r');
-            static const QRegularExpression ansi(R"(\x1B\[[0-9;?]*[A-Za-z])");
-            tail.remove(ansi);
-            auto match=prompt.match(tail);
-            if (!line.isEmpty() && received<=512 && match.hasMatch() && tail.left(match.capturedStart()).trimmed().isEmpty()) continue;
-            if (!match.hasMatch()) continue;
-            if (!node.isEmpty() && match.captured(2)!=node)
-                return fail("Unexpected configuration node. Check the controller hierarchy.");
-            if (match.captured(1).contains('^') && !localEdit) return fail("Controller has outstanding changes. Check with HN before continuing.");
-            auto response=QString::fromUtf8(output).remove('\r');
-            if (response.contains(refusal)) return fail("Controller rejected a request or returned paginated output. Verify permissions and inventory.");
-            if (result) *result=inventory?filter.filtered:response;
-            return true;
+            const int n=ssh_channel_read_nonblocking(ch,buf,sizeof(buf),0);
+            const auto elapsed=timer.elapsed();
+            if (n==SSH_ERROR || (n<=0 && ssh_channel_is_eof(ch)))
+                return fail(reply.status(elapsed)+". SSH session closed.");
+            if (n>0 && !reply.append(QByteArray(buf,n),elapsed)) return fail(reply.error);
+            if (reply.complete(node,localEdit,elapsed)) {
+                if (result) *result=reply.config?reply.filter.filtered:QString::fromUtf8(reply.output).replace('\r','\n');
+                return true;
+            }
+            if (!reply.error.isEmpty()) return fail(reply.error);
+            if (reply.opening && !prompted && elapsed-reply.lastData>=1500) {
+                // Wake a silent login once. Never retry or answer any actual command.
+                prompted=true;
+                if (ssh_channel_write(ch,"\n",1)!=1) return fail("Cannot request the opening prompt.");
+            }
+            if (progress && elapsed-lastReport>=1000) {
+                progress(reply.status(elapsed));
+                lastReport=elapsed;
+            }
+            if (n<=0) QThread::msleep(20);
         }
-        return fail("No complete controller response. Verify the controller before continuing.");
+        return fail("Controller read interrupted.");
     }
     void pause() {
         for (int j=0;j<40 && !interrupted();++j) QThread::msleep(250);
@@ -130,13 +187,19 @@ struct Shell {
         if (ssh_userauth_password(ssh,nullptr,login.password.toUtf8().constData())!=SSH_AUTH_SUCCESS)
             return fail("Controller sign-in failed.");
         ch=ssh_channel_new(ssh);
-        if (!ch || ssh_channel_open_session(ch)!=SSH_OK || ssh_channel_request_pty_size(ch,"dumb",512,60)!=SSH_OK
-            || ssh_channel_request_shell(ch)!=SSH_OK) return fail("Cannot open controller shell.");
-        return command({}) && command("cd /mm",nullptr,"mm") && command("no paging");
+        if (!ch || ssh_channel_open_session(ch)!=SSH_OK) return fail("Cannot open controller channel.");
+        if (ssh_channel_request_pty_size(ch,"xterm",256,48)!=SSH_OK && ssh_channel_request_pty(ch)!=SSH_OK)
+            return fail("Cannot open controller terminal.");
+        if (ssh_channel_request_shell(ch)!=SSH_OK) return fail("Cannot open controller shell.");
+        return command({});
     }
 
+    bool pagingDisabled=false;
     bool database(const Session &login,QString &data) {
-        return command("cd /mm",nullptr,"mm") && command("show ap database",&data,"mm")
+        if (!command("cd /mm",nullptr,"mm")) return false;
+        if (!pagingDisabled && !command("no paging",nullptr,"mm")) return false;
+        pagingDisabled=true;
+        return command("show ap database",&data,"mm")
             && command("cd "+login.node,nullptr,login.node.section('/',-1));
     }
     Snapshot poll(const Session &login,const Snapshot &expected) {
@@ -170,8 +233,8 @@ struct Shell {
 };
 }
 
-Result refresh(const Session &session) {
-    Shell shell;
+Result refresh(const Session &session,Report progress) {
+    Shell shell(progress);
     Result result;
     if (session.host!="172.25.121.132" || session.node!="/md/WYNN-ENCORE")
         return {{},"Unexpected Towers inventory target.",false};
@@ -185,7 +248,7 @@ Result refresh(const Session &session) {
 Result execute(const Session &session,const Snapshot &reviewed,const Request &request,Report progress) {
     if (!session.canDeploy()) return {{},"Controller changes are disabled for this target.",false};
 #if defined(ACS_ROOM_TESTING) && !defined(ACS_QA_BUILD)
-    Shell shell;
+    Shell shell(progress);
     if (!shell.start(session)) return {{},shell.error,false};
     return runVerified(shell,session,reviewed,request,progress);
 #else

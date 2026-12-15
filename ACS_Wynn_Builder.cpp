@@ -1279,6 +1279,15 @@ static bool validPassphrase(const QString &psk) {
     return printable.match(psk).hasMatch() && safeCliValue(psk);
 }
 
+#ifdef ACS_ROOM_TESTING
+Rooms::RoomPrompt Rooms::roomPrompt(const QString &tail,bool opening)
+{
+    // The initial greeting is the only response without a preceding command.
+    const auto prompt=parseTowersPrompt(opening ? "login\n"+tail : tail);
+    return {prompt.node,prompt.pending};
+}
+#endif
+
 QString buildArubaConfig(const QString& ssid,
     const QString& vlan,
     const QString& auth,

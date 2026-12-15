@@ -1,4 +1,4 @@
-# Wynn Towers Room WiFi • 2.5.9-testing.1
+# Wynn Towers Room WiFi • 2.5.9-testing.2
 
 This Windows testing build can change the live controller. Keep it in a separate directory. The usual manual Aruba and Cisco tools remain active. Only the Room WiFi window starts with simulated data.
 
@@ -14,6 +14,8 @@ This Windows testing build can change the live controller. Keep it in a separate
 ## Live validation
 
 Start with an isolated spare AP and an approved test window. Live operation has only been exercised against simulated replies. Check the SSH host key through your normal verified process. **Read controller** requests a separate sign-in. The app reads the AP database under `/mm` and effective configuration under `/md/WYNN-ENCORE`. It keeps inventory in memory. All room changes target `/md/WYNN-ENCORE`.
+
+The reader shows each stage, elapsed seconds and bytes received. Large reads allow up to five minutes while data arrives, with a 45-second idle limit. A timeout or incomplete prompt leaves the inventory unavailable. Report only the stage and error message. Never paste the configuration, credentials or AP database.
 
 Use a unique order code of 1–16 letters, digits or hyphens. Work with one source group at a time. WC and WR identify Wynn Catwalk and Roof, EC and ER identify Encore Catwalk and Roof, and FV identifies Fairway Villa. The app distinguishes a source observed during a move from one inferred from an ACS group name on another PC. Confirm the original group independently before restoring. The WLAN list reflects the source at the most recent read. There is no historical archive.
 

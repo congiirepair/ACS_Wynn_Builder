@@ -76,6 +76,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     bar->addWidget(label("Room WiFi","panelTitle"));
     bar->addSpacing(8);
     mode=label("Sample inventory","secondary");
+    mode->setWordWrap(true);
     bar->addWidget(mode,1);
     reset=new QPushButton("Reset sample");
     read=new QPushButton("Read controller");
@@ -588,13 +589,14 @@ void RoomPanel::run(bool write,Request r) {
     auto result=std::make_shared<Result>();
     read->setEnabled(false); reset->setEnabled(false); editor->setEnabled(false);
     mode->setText(write?"LIVE   Checking assignments...":"Reading controller inventory...");
+    if (!write) setMessage("Reading inventory only. No changes will be sent.");
     if (demo) observed.clear();
     const auto change=write?plan(state,r):Plan{};
     auto report=[this](QString status){
         QMetaObject::invokeMethod(this,[this,status]{mode->setText(status);},Qt::QueuedConnection);
     };
     task=QThread::create([login,r,write,result,report,prior=state]{
-        *result=write?execute(login,prior,r,report):refresh(login);
+        *result=write?execute(login,prior,r,report):refresh(login,report);
     });
     connect(task,&QThread::finished,this,[this,result,r,write,change]{
         task->deleteLater(); task=nullptr;

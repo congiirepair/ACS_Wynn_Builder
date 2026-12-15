@@ -71,12 +71,28 @@ struct InventoryFilter {
     bool consume(const QByteArray &part);
 };
 
+struct RoomPrompt { QString node; bool pending=false; };
+RoomPrompt roomPrompt(const QString &tail,bool opening);
+
+// Only non-sensitive labels, byte counts and elapsed time reach the UI.
+struct ControllerReply {
+    explicit ControllerReply(const QString &command);
+    bool append(const QByteArray &part,qint64 elapsed);
+    bool complete(const QString &node,bool localEdit,qint64 elapsed);
+    QString status(qint64 elapsed) const;
+    bool opening=false, config=false, database=false;
+    QString stage, error;
+    QByteArray output;
+    InventoryFilter filter;
+    qint64 received=0,lastData=0;
+};
+
 struct Result { Snapshot inventory; QString message; bool ok = false; };
 struct Session {
     QString host, node, username, password;
     bool canDeploy() const;
 };
 using Report = std::function<void(QString)>;
-Result refresh(const Session &session);
+Result refresh(const Session &session,Report progress={});
 Result execute(const Session &session, const Snapshot &reviewed, const Request &request, Report progress);
 }
