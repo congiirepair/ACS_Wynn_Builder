@@ -135,12 +135,78 @@ Coverage matchCoverage(const Order &order,const VenueCatalog &catalog) {
     return result;
 }
 
+// Compare actual destinations, not the spelling or order of OCR lines.
+// Never combine groups from separate readings or infer a one-pass buyout.
+Order reconcileScans(Order first, Order second, const VenueCatalog &catalog) {
+    if (!first.error.isEmpty() && second.error.isEmpty()) std::swap(first,second);
+    first.uncertain=!second.error.isEmpty() || first.ssid!=second.ssid || first.password!=second.password
+        || first.removal!=second.removal || first.devices!=second.devices || first.company!=second.company;
+    const auto a=matchCoverage(first,catalog);
+    const auto b=matchCoverage(second,catalog);
+    // Some orders have additional setup notes below the password. A verified
+    // single room in both headers may survive incidental text, but never
+    // discard a room label, possible restriction or another known group.
+    auto headerOnly=[&](const Order &reading) {
+        if (!reading.roomLabels.isEmpty() || reading.venues.size()!=1) return Coverage{};
+        static const QRegularExpression restriction(
+            R"((?i)\d|[,;/+&]|\b(?:only|without|except|exclud\w*|restrict\w*|limited|not|no|and|or|buyout|hall\w*|room\w*|venue|coverage|group\w*)\b)");
+        for (const auto &line:reading.noteLines) {
+            if (restriction.match(line).hasMatch()) return Coverage{};
+            const auto key=" "+venueKey(line)+" ";
+            for (auto it=catalog.rooms.cbegin();it!=catalog.rooms.cend();++it)
+                if (key.contains(" "+venueKey(it.key())+" ") || key.contains(" "+venueKey(it.value())+" "))
+                    return Coverage{};
+        }
+        Order header;
+        header.venues=reading.venues;
+        return matchCoverage(header,catalog);
+    };
+    if ((!a.matched() || !b.matched()) && (!first.noteLines.isEmpty() || !second.noteLines.isEmpty())) {
+        const auto left=a.matched()?a:headerOnly(first);
+        const auto right=b.matched()?b:headerOnly(second);
+        if (left.groups.size()==1 && left.groups==right.groups) {
+            if (!a.matched()) first.noteLines.clear();
+            first.verifyGroup=true;
+            return first;
+        }
+    }
+    const auto same=[](QStringList left,QStringList right) {
+        left.sort();
+        right.sort();
+        return left==right;
+    };
+    if (same(a.groups,b.groups) && same(a.buyouts,b.buyouts)) return first;
+
+    // An unreadable title in one pass must not discard a unique room from
+    // the other. Explicit conflicting rooms or restrictive notes still win.
+    const auto singleRoom=[](const Coverage &found,const Coverage &other,const Order &unread) {
+        return found.groups.size()==1 && found.buyouts.isEmpty() && !other.matched()
+            && unread.roomLabels.isEmpty() && unread.noteLines.isEmpty()
+            && unread.venues.size()<=1 && !unread.venues.join(" ").contains(
+                QRegularExpression(R"((?i)[,;/+&]|\b(?:except|exclude|without|buyout|and)\b)"));
+    };
+    if ((first.number.isEmpty() || second.number.isEmpty() || first.number==second.number)
+        && (singleRoom(a,b,second) || singleRoom(b,a,first))) {
+        if (!a.matched()) {
+            first.venues=second.venues;
+            first.roomLabels=second.roomLabels;
+            first.noteLines=second.noteLines;
+        }
+        first.verifyGroup=true;
+        return first;
+    }
+    first.venueUncertain=true;
+    first.conflictingGroups=a.groups+b.groups;
+    first.conflictingGroups.removeDuplicates();
+    return first;
+}
+
 static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpected) {
     static const QRegularExpression sensitive(R"((?i)@|\b(?:SSID|password|passphrase|PSK|e-?mail|contact|csr|phone)\b)");
     if (sensitive.match(line).hasMatch()) return;
     static const QRegularExpression room(R"((?i)^(?:please\s+)?(?:use\s+)?(?:AP[\s_-]*groups?|rooms?|meeting rooms?)\s*(?:[:=#-]\s*|\s+)(.+)$)");
     static const QRegularExpression venue(R"((?i)^(?:location|venue|coverage)\s*[:=]\s*(.+)$)");
-    static const QRegularExpression title(R"(^([^:]+?)\s+[-\x{2013}\x{2014}]\s+(.+)$)");
+    static const QRegularExpression title(R"(^([^:]+?)(?:\s+[-\x{2010}-\x{2015}]\s*|\s*[-\x{2010}-\x{2015}]\s+|\s*[\x{2013}\x{2014}]\s*)(.+)$)");
     static const QRegularExpression bareRoom(R"((?i)^[a-z][a-z.' -]{1,48}[\s_#-]*[1-9][0-9]?\.?$)");
     static const QRegularExpression service(R"((?i)(?::|\s+[-\x{2013}\x{2014}])\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)\b\s*$)");
     static const QRegularExpression trailingRoom(R"((?i)^(.+?)\s+(?:AP[\s_-]*group|room)(?:\s+only)?\.?$)");
@@ -151,7 +217,12 @@ static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpe
         if (label.hasMatch()) out.roomLabels<<label.captured(1).remove(only).trimmed();
         else out.venues<<description.trimmed();
     };
-    const auto named=room.match(line), place=venue.match(line), header=title.match(line);
+    const auto named=room.match(line), place=venue.match(line);
+    auto header=title.match(line);
+    if (!header.hasMatch() && !inNotes && titleExpected) {
+        static const QRegularExpression compactTitle(R"(^([^:]+)-([A-Za-z][A-Za-z ]+ ?[1-9][0-9]?)$)");
+        header=compactTitle.match(line);
+    }
     if (named.hasMatch()) {
         out.roomLabels<<named.captured(1).remove(service).remove(only).trimmed();
     } else if (place.hasMatch()) {
@@ -210,6 +281,11 @@ Order parse(const QString &text) {
             titleExpected=false;
             line=notes.captured(1).trimmed();
             if (line.isEmpty()) continue;
+        }
+        if (titleExpected && line.endsWith(" -")) {
+            if (out.company.isEmpty()) out.company=line.chopped(2).trimmed();
+            titleExpected=false;
+            continue;
         }
         readVenue(out,line,inNotes,titleExpected);
         titleExpected=false;
@@ -307,6 +383,9 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     auto *key=entry("importKey","WiFi password");
     configurePasswordField(key, PasswordKind::Wifi);
     key->setPlaceholderText("Check the original order");
+    // Correct a missed room without leaving the review or retyping the order.
+    auto *correctRoom=entry("correctRoom","Room or AP group");
+    correctRoom->setPlaceholderText("Enter a room from the order");
     Coverage suggestion;
     auto *coverage=new QComboBox(fields);
     coverage->setObjectName("importCoverage");
@@ -318,12 +397,14 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     hint->setWordWrap(true); hint->setObjectName("secondary");
     grid->addRow(hint);
     QString reason;
+    bool verifyGroup=false;
     auto explain=[&] {
         const auto choice=coverage->currentData().toString();
         QString text;
         if (choice=="suggest") {
             text=suggestion.buyouts.isEmpty() ? "Only the listed AP groups will be selected. All buyouts will be off."
                 : "Only the listed buyouts will be selected.";
+            if (verifyGroup) text="Check this group against the original room name. "+text;
             if (catalog.selectedCount) text+=" This replaces the current AP selections.";
         } else if (choice=="keep") {
             text="Keeps your current AP groups and buyouts. Verify they belong to this order.";
@@ -343,8 +424,9 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     layout->addWidget(box);
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
     QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    auto showDraft=[&](const Order &o) {
+    auto updateChoices=[&](const Order &o) {
         suggestion=matchCoverage(o,catalog);
+        verifyGroup=o.verifyGroup;
         coverage->clear();
         if (suggestion.matched()) {
             QString text=suggestion.groups.join(", ");
@@ -358,13 +440,35 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
             coverage->addItem(text,"suggest");
             coverage->setItemData(0,text,Qt::ToolTipRole);
         }
-        reason=o.venueUncertain?"The two scans disagree on coverage. Verify the venue manually.":
-            suggestion.matched()?"Choose AP groups on the main form.":"No clear venue match. Choose AP groups on the main form.";
+        if (o.venueUncertain && o.conflictingGroups.size()==2)
+            reason="Different matches: "+o.conflictingGroups.join(" and ")+". Enter the correct room above.";
+        else if (o.venueUncertain)
+            reason="Coverage could not be confirmed. Enter the room above or select groups on the form.";
+        else if (!suggestion.matched() && !catalog.rooms.isEmpty())
+            reason="No clear match. Enter the room above or select groups on the form.";
+        else
+            reason="Choose AP groups on the main form.";
         coverage->addItem("Choose manually on the form","clear");
         if (catalog.selectedCount)
             coverage->addItem(QString("Keep current coverage (%1 group%2)").arg(catalog.selectedCount).arg(catalog.selectedCount==1?"":"s"),"keep");
         coverage->setEnabled(coverage->count()>1);
         explain();
+    };
+    Order draft;
+    QObject::connect(correctRoom,&QLineEdit::textEdited,&dialog,[&](const QString &value){
+        if (value.trimmed().isEmpty()) {
+            updateChoices(draft);
+        } else {
+            Order corrected;
+            corrected.roomLabels<<value.trimmed();
+            updateChoices(corrected);
+        }
+    });
+    auto showDraft=[&](const Order &o) {
+        draft=o;
+        correctRoom->clear();
+        updateChoices(o);
+        grid->setRowVisible(correctRoom,!catalog.rooms.isEmpty() && (!suggestion.matched() || o.verifyGroup));
         fields->setVisible(o.error.isEmpty());
         apply->setEnabled(o.error.isEmpty());
         ssid->setText(o.ssid); key->setText(o.password);
@@ -382,7 +486,7 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
         fields->hide(); apply->setEnabled(false);
         paste->setEnabled(false); file->setEnabled(false);
         status->setText("Reading the screenshot on this PC...");
-        worker=QThread::create([&result,image]{result=recognize(image);});
+        worker=QThread::create([&result,image,catalog]{result=recognize(image,catalog);});
         QObject::connect(worker,&QThread::finished,&dialog,[&]{
             worker->wait();
             delete worker;

@@ -17,7 +17,7 @@
 namespace OrderImport {
 // Run on a worker thread. Pixels are passed directly to Windows, with no
 // temporary file, shell command, clipboard write or OCR transcript.
-Order recognize(const QImage &image) {
+Order recognize(const QImage &image, const VenueCatalog &catalog) {
     using namespace winrt::Windows;
     using namespace Graphics::Imaging;
     using Media::Ocr::OcrEngine;
@@ -76,11 +76,7 @@ Order recognize(const QImage &image) {
         const auto primary=qMin(span*3,limit);
         order=read(primary,BitmapInterpolationMode::Cubic);
         auto other=read(primary==span?limit*3/4:primary,BitmapInterpolationMode::Linear);
-        if (!order.error.isEmpty() && other.error.isEmpty()) std::swap(order,other);
-        order.venueUncertain=!other.error.isEmpty() || order.venues!=other.venues
-            || order.roomLabels!=other.roomLabels || order.noteLines!=other.noteLines;
-        order.uncertain=!other.error.isEmpty() || order.ssid!=other.ssid || order.password!=other.password
-            || order.removal!=other.removal || order.devices!=other.devices || order.company!=other.company;
+        return reconcileScans(std::move(order),std::move(other),catalog);
     } catch (const winrt::hresult_error &) {
         order.error = "Windows could not read the image. Copy the order text and choose Paste order.";
     }

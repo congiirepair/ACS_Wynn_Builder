@@ -22,13 +22,16 @@ struct Order {
     QStringList venues, roomLabels, noteLines;
     Coverage coverage;
     bool venueUncertain = false;
+    bool verifyGroup = false;
+    QStringList conflictingGroups;
     QString number, company, ssid, password, removal, devices;
     QString error;
     bool uncertain = false;
 };
 Order parse(const QString &text);
 Coverage matchCoverage(const Order &order,const VenueCatalog &catalog);
-Order recognize(const QImage &image);
+Order reconcileScans(Order first, Order second, const VenueCatalog &catalog);
+Order recognize(const QImage &image, const VenueCatalog &catalog = {});
 bool review(QWidget *parent, const QString &target, bool cisco, Order &order,const VenueCatalog &catalog,
             const QImage &screenshot = {});
 }

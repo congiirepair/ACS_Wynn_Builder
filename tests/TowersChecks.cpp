@@ -360,6 +360,43 @@ int main(int argc,char **argv) {
     catalog.rooms.insert("Duplicate","Bach");
     CHECK(!coverageFor(withNote("Room: Bach")).matched());
     catalog.rooms.remove("Duplicate");
+    const auto sampleTitle=qEnvironmentVariable("ACS_TEST_ORDER_TITLE","Example Crystal of America - Avignon 2");
+    const auto avignonOrder=QString(example).replace("Sample Events - Wynn Convention and Meeting Space + Expansion: Staff Wi-Fi",sampleTitle);
+    const auto primary=OrderImport::parse(avignonOrder);
+    CHECK(primary.company==sampleTitle.section(" - ",0,0));
+    const auto reconcile=[&](QString other) {
+        return OrderImport::reconcileScans(primary,OrderImport::parse(other),catalog);
+    };
+    for (const auto &variant:QStringList{" - Avignon 2","-Avignon 2"," -Avignon 2","- Avignon 2",
+                                      " — AVIGNON 2.","- Avignon #2"," - Avignon"," - Avignon2"," -\nAvignon 2"}) {
+        const auto text=QString(avignonOrder).replace(" - Avignon 2",variant);
+        auto order=reconcile(text);
+        CHECK(!order.venueUncertain && !order.verifyGroup);
+        CHECK(OrderImport::matchCoverage(order,catalog).groups==QStringList{"Avignon"});
+    }
+    const auto roomFromLabel=reconcile("Room: Avignon 2\nSSID: Sample Staff Password: ExampleOnly7");
+    CHECK(!roomFromLabel.venueUncertain && !roomFromLabel.verifyGroup);
+    const auto wrongKey=reconcile(QString(avignonOrder).replace("ExampleOnly7","ExampleOnly8"));
+    CHECK(wrongKey.uncertain && !wrongKey.venueUncertain);
+    const auto missed=OrderImport::parse(QString(avignonOrder).replace("Avignon","Avign0n"));
+    for (const auto &order:{OrderImport::reconcileScans(primary,missed,catalog),OrderImport::reconcileScans(missed,primary,catalog)}) {
+        CHECK(order.verifyGroup && !order.venueUncertain);
+        CHECK(OrderImport::matchCoverage(order,catalog).groups==QStringList{"Avignon"});
+    }
+    CHECK(reconcile("Room: Bach").venueUncertain);
+    CHECK(reconcile("Room: Latour 3").conflictingGroups.contains("Latour_3"));
+    CHECK(reconcile(example).venueUncertain);
+    CHECK(reconcile("Room: Unknown Ballroom").venueUncertain);
+    CHECK(reconcile("Notes: Except Avignon").venueUncertain);
+    CHECK(!OrderImport::matchCoverage(reconcile("Room: Bach"),catalog).matched());
+    auto unconfirmedBuyout=OrderImport::reconcileScans(draft,OrderImport::Order{},catalog);
+    CHECK(!OrderImport::matchCoverage(unconfirmedBuyout,catalog).matched());
+    const auto noisy=OrderImport::parse(QString(avignonOrder).replace("Notes\n","Notes\nSetup requested\n"));
+    auto agreed=OrderImport::reconcileScans(noisy,primary,catalog);
+    CHECK(agreed.verifyGroup && OrderImport::matchCoverage(agreed,catalog).groups==QStringList{"Avignon"});
+    const auto list1=OrderImport::parse("Room: Bach, Avignon 2");
+    const auto list2=OrderImport::parse("Rooms: Avignon #2, Bach");
+    CHECK(!OrderImport::reconcileScans(list1,list2,catalog).venueUncertain);
     auto uncertain=draft;
     uncertain.venueUncertain=true;
     CHECK(!OrderImport::matchCoverage(uncertain,catalog).matched());
@@ -410,7 +447,6 @@ int main(int argc,char **argv) {
         }
         mode->setCurrentIndex(0);
         tabs->setCurrentIndex(WynnEncore);
-        const auto avignonOrder=QString(example).replace("Wynn Convention and Meeting Space + Expansion","Avignon 2");
         QImage avignon(input.size(),input.format());
         avignon.fill(Qt::white);
         QPainter roomPainter(&avignon);
@@ -443,7 +479,7 @@ int main(int argc,char **argv) {
         CHECK(roomScript.count("\nap-group ")==1 && roomScript.contains("\nap-group \"Avignon\""));
         puts("PASS Ctrl+V Avignon 2 screenshot -> only Avignon in the generated script.");
         OrderImport::Order recognized;
-        auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input);});
+        auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input,catalog);});
         worker->start(); worker->wait(); delete worker;
         CHECK(recognized.error.isEmpty() && !recognized.ssid.isEmpty() && recognized.password.size()>=8);
         CHECK(!recognized.company.isEmpty() && !recognized.removal.isEmpty() && !recognized.devices.isEmpty());
@@ -478,7 +514,16 @@ int main(int argc,char **argv) {
                 && password->text()==draft.password && (bool(dialog->findChild<QLineEdit*>("importDate"))==cisco);
             auto *combo=dialog->findChild<QComboBox*>("importCoverage");
             ok=ok && combo;
-            if (ok && !choice.isEmpty()) {
+            if (ok && choice=="correct") {
+                auto *correction=dialog->findChild<QLineEdit*>("correctRoom");
+                ok=correction && correction->isVisible();
+                if (ok) {
+                    QApplication::clipboard()->setText("Avignon 2");
+                    correction->paste();
+                    ok=combo->currentData()=="suggest" && combo->currentText()=="Avignon";
+                    dialog->grab().save("correct-room.png");
+                }
+            } else if (ok && !choice.isEmpty()) {
                 combo->setCurrentIndex(combo->findData(choice));
                 ok=combo->currentIndex()>=0;
             }
@@ -503,6 +548,7 @@ int main(int argc,char **argv) {
             CHECK(!legacy->isChecked() && !expansion->isChecked() && !encore->isChecked());
             CHECK(tryImport(true,false,"Missing","keep") && hasGroups(1));
             CHECK(tryImport(true,false,"Missing") && hasGroups(0));
+            CHECK(tryImport(true,false,"Missing","correct") && hasGroups(1) && output->toPlainText().contains("Avignon"));
         } else {
             CHECK(hasGroups(0));
             CHECK(tryImport(true,false,"DUR-Cactus") && hasGroups(1));
