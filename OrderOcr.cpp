@@ -71,12 +71,31 @@ Order recognize(const QImage &image, const VenueCatalog &catalog) {
             QStringList lines;
             for (const auto &line:result.Lines())
                 lines<<QString::fromWCharArray(line.Text().c_str());
-            return parse(lines.join("\n"));
+            return parseScreenshot(lines,catalog);
         };
         const auto primary=qMin(span*3,limit);
         order=read(primary,BitmapInterpolationMode::Cubic);
         auto other=read(primary==span?limit*3/4:primary,BitmapInterpolationMode::Linear);
-        return reconcileScans(std::move(order),std::move(other),catalog);
+        auto result=reconcileScans(order,other,catalog);
+        // Different crops can push both resamplers to the same maximum
+        // dimensions. Retry at a different scale when neither found coverage.
+        if (!catalog.rooms.isEmpty() && !result.venueUncertain && !matchCoverage(result,catalog).matched()) {
+            auto retry=read(qMin(span*2,limit*2/3),BitmapInterpolationMode::Cubic);
+            const auto found=matchCoverage(retry,catalog);
+            if (found.groups.size()==1 && found.buyouts.isEmpty() && retry.error.isEmpty()
+                && retry.ssid==result.ssid && retry.number==result.number) {
+                auto left=reconcileScans(order,retry,catalog);
+                auto right=reconcileScans(other,retry,catalog);
+                if (matchCoverage(left,catalog).groups==found.groups
+                    && matchCoverage(right,catalog).groups==found.groups) {
+                    result.venues=retry.venues;
+                    result.noteLines=retry.noteLines;
+                    result.roomLabels=retry.roomLabels;
+                    result.verifyGroup=true;
+                }
+            }
+        }
+        return result;
     } catch (const winrt::hresult_error &) {
         order.error = "Windows could not read the image. Copy the order text and choose Paste order.";
     }

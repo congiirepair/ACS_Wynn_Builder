@@ -397,6 +397,16 @@ int main(int argc,char **argv) {
     const auto list1=OrderImport::parse("Room: Bach, Avignon 2");
     const auto list2=OrderImport::parse("Rooms: Avignon #2, Bach");
     CHECK(!OrderImport::reconcileScans(list1,list2,catalog).venueUncertain);
+    const auto fromScan=[&](QString text) {
+        return OrderImport::matchCoverage(OrderImport::parseScreenshot(text.split('\n'),catalog),catalog);
+    };
+    CHECK(fromScan(QString(avignonOrder).replace("Avignon","Avign0n")).groups==QStringList{"Avignon"});
+    CHECK(fromScan(QString(avignonOrder).replace("Avignon","Avlgnon")).groups==QStringList{"Avignon"});
+    CHECK(!fromScan(QString(avignonOrder).replace("Avignon 2","Except Avignon 2")).matched());
+    CHECK(!fromScan(QString(avignonOrder).replace("Avignon 2","Unknown 2")).matched());
+    CHECK(!fromScan(QString(avignonOrder).replace("Notes\n","Notes\nRoom: Unknown\n")).matched());
+    CHECK(!fromScan(QString(avignonOrder).replace("Notes\n","Notes\nSetup time: 10:00 AM except Bach\n")).matched());
+    CHECK(!fromScan("SSID: Avignon 2 Password: ExampleOnly7").matched());
     auto uncertain=draft;
     uncertain.venueUncertain=true;
     CHECK(!OrderImport::matchCoverage(uncertain,catalog).matched());
@@ -447,37 +457,105 @@ int main(int argc,char **argv) {
         }
         mode->setCurrentIndex(0);
         tabs->setCurrentIndex(WynnEncore);
-        QImage avignon(input.size(),input.format());
-        avignon.fill(Qt::white);
-        QPainter roomPainter(&avignon);
-        roomPainter.setFont(font);
-        roomPainter.drawText(avignon.rect().adjusted(25,20,-20,-20),Qt::AlignLeft|Qt::AlignTop,avignonOrder);
-        roomPainter.end();
-        QApplication::clipboard()->setImage(avignon);
-        QTimer reviewRoom;
-        QElapsedTimer started;
-        started.start();
-        bool matchedRoom=false;
-        QObject::connect(&reviewRoom,&QTimer::timeout,&window,[&]{
-            auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
-            if (!dialog) return;
-            auto *apply=dialog->findChild<QPushButton*>("applyOrder");
-            auto *combo=dialog->findChild<QComboBox*>("importCoverage");
-            if (apply && apply->isEnabled() && combo) {
-                matchedRoom=combo->currentData()=="suggest" && combo->currentText()=="Avignon";
-                dialog->grab().save("avignon.png");
-                if (matchedRoom) apply->click();
-                else dialog->reject();
-            } else if (started.elapsed()>15000) dialog->reject();
-        });
-        reviewRoom.start(30);
-        ctrlV(ssid);
-        reviewRoom.stop();
+        // Re-import the same order at different zoom levels without resetting.
+        // Verify the actual review suggestion AND the resulting script each time.
+        struct Capture { int width, height, pixels, margin; QString text; };
+        const QList<Capture> captures{
+            {1120,280,20,25,avignonOrder},
+            {800,206,15,4,avignonOrder},
+            {920,300,16,35,avignonOrder.section('\n',1)},
+            {1290,440,19,60,avignonOrder},
+            {690,205,13,8,avignonOrder},
+            {1150,290,21,10,QString(avignonOrder).replace(" - Avignon"," -\nAvignon")},
+            {1100,370,18,12,QString(avignonOrder).replace("Engineering Data","Setup time: 10:00 AM\nEngineering Data")},
+            {990,330,16,17,QString(avignonOrder).replace(" - Avignon","  Avignon")},
+            {935,300,17,15,QString(avignonOrder).replace(" - Avignon 2"," - Avignon 2 | Wireless Internet")},
+            {1120,280,20,25,avignonOrder}
+        };
+        int failures=0;
+        for (int index=0;index<captures.size();++index) {
+            const auto &capture=captures.at(index);
+            QImage avignon(capture.width,capture.height,input.format());
+            avignon.fill(Qt::white);
+            QPainter roomPainter(&avignon);
+            auto roomFont=font;
+            roomFont.setPixelSize(capture.pixels);
+            roomPainter.setFont(roomFont);
+            roomPainter.drawText(avignon.rect().adjusted(capture.margin,capture.margin,-2,-2),
+                                 Qt::AlignLeft|Qt::AlignTop,capture.text);
+            roomPainter.end();
+            QApplication::clipboard()->setImage(avignon);
+            QTimer reviewRoom;
+            QElapsedTimer started;
+            started.start();
+            bool matchedRoom=false;
+            QObject::connect(&reviewRoom,&QTimer::timeout,&window,[&]{
+                auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+                if (!dialog) return;
+                auto *apply=dialog->findChild<QPushButton*>("applyOrder");
+                auto *combo=dialog->findChild<QComboBox*>("importCoverage");
+                if (apply && apply->isEnabled() && combo) {
+                    matchedRoom=combo->currentData()=="suggest" && combo->currentText()=="Avignon";
+                    if (index==0) dialog->grab().save("avignon.png");
+                    if (matchedRoom) apply->click();
+                    else dialog->reject();
+                } else if (started.elapsed()>15000) dialog->reject();
+            });
+            reviewRoom.start(30);
+            ctrlV(ssid);
+            reviewRoom.stop();
+            QApplication::clipboard()->clear();
+            if (!matchedRoom || !out->toPlainText().contains("AP groups (1)")) {
+                fprintf(stderr,"Coverage miss at capture %d (%dpx)\n",index,capture.pixels);
+                ++failures;
+                continue;
+            }
+            const auto roomScript=generate();
+            CHECK(roomScript.count("\nap-group ")==1 && roomScript.contains("\nap-group \"Avignon\""));
+        }
+        printf("%d/%d repeated Ctrl+V captures selected Avignon alone.\n",int(captures.size())-failures,int(captures.size()));
+        CHECK(failures==0);
+        // Repeat the identical capture on every tab. A hint from another
+        // site must never select that site's group on the active controller.
+        for (int target:QList<int>{Stations,WynnTowers,3,WynnEncore}) {
+            mode->setCurrentIndex(target==3?1:0);
+            if (target!=3) tabs->setCurrentIndex(target);
+            const bool shouldMatch=target==3 || target==WynnEncore;
+            QImage same(input.size(),input.format());
+            same.fill(Qt::white);
+            QPainter painter(&same);
+            painter.setFont(font);
+            painter.drawText(same.rect().adjusted(25,20,-20,-20),Qt::AlignLeft|Qt::AlignTop,avignonOrder);
+            painter.end();
+            QApplication::clipboard()->setImage(same);
+            bool ok=false;
+            QTimer timer;
+            QElapsedTimer elapsed;
+            elapsed.start();
+            QObject::connect(&timer,&QTimer::timeout,&window,[&]{
+                auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+                if (!dialog) return;
+                auto *apply=dialog->findChild<QPushButton*>("applyOrder");
+                auto *combo=dialog->findChild<QComboBox*>("importCoverage");
+                if (apply && apply->isEnabled() && combo) {
+                    bool hint=false;
+                    for (const auto *label:dialog->findChildren<QLabel*>())
+                        if (label->text().contains("Avignon is available under Aruba > Wynn & Encore or Cisco")) hint=true;
+                    ok=shouldMatch ? combo->currentText()=="Avignon" && !hint
+                                   : combo->findData("suggest")==-1 && hint;
+                    if (target==Stations) dialog->grab().save("other-tab.png");
+                    dialog->reject();
+                } else if (elapsed.elapsed()>15000) dialog->reject();
+            });
+            timer.start(30);
+            ctrlV(&window);
+            timer.stop();
+            CHECK(ok);
+            CHECK(mode->currentIndex()==(target==3?1:0));
+            if (target!=3) CHECK(tabs->currentIndex()==target);
+        }
         QApplication::clipboard()->clear();
-        CHECK(matchedRoom && out->toPlainText().contains("AP groups (1)"));
-        const auto roomScript=generate();
-        CHECK(roomScript.count("\nap-group ")==1 && roomScript.contains("\nap-group \"Avignon\""));
-        puts("PASS Ctrl+V Avignon 2 screenshot -> only Avignon in the generated script.");
+        puts("PASS same screenshot on all four tabs, with group suggestions limited to Wynn & Encore and Cisco.");
         OrderImport::Order recognized;
         auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input,catalog);});
         worker->start(); worker->wait(); delete worker;

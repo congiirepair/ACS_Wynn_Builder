@@ -12,6 +12,8 @@ Open Wynn & Encore, Stations Casinos, Cisco or Wynn Towers → Create WLAN. Towe
 
 ## Venue matching
 
+Start on the controller you intend to use. For example, Avignon is available on Aruba → Wynn & Encore and Cisco. If a room belongs to another controller, the review window can point you to the right tab. Cancel the import, switch tabs and press Ctrl+V again. The app never switches controllers or copies a group between sites automatically.
+
 The order title or a Venue, Location or Coverage field can specify a buyout. The confirmed Wynn Convention and Meeting Space + Expansion description selects Legacy and Expansion only. Use explicit wording such as Encore buyout for other buyouts. A hotel name alone is insufficient.
 
 A specific room or AP group from Sales takes priority over a general heading. The app checks the active controller's group names and display names. Exact matches take priority. For example, Latour 3 selects Latour_3, and Latour 4 selects Latour_1|4. If a Wynn or Encore meeting room has one group and no separate numbered groups, Avignon 2 selects Avignon. This covers every AP in that group. The two scans are compared using the groups they resolve to. If only one scan finds a single group, check that suggestion against the original order. If the scans conflict or miss the room, enter the name in **Room or AP group** and check **AP coverage** before applying. You can also choose groups on the main form. Always compare the preview to the order, especially if Sales used free-form instructions.

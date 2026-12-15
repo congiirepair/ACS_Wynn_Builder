@@ -141,6 +141,7 @@ Order reconcileScans(Order first, Order second, const VenueCatalog &catalog) {
     if (!first.error.isEmpty() && second.error.isEmpty()) std::swap(first,second);
     first.uncertain=!second.error.isEmpty() || first.ssid!=second.ssid || first.password!=second.password
         || first.removal!=second.removal || first.devices!=second.devices || first.company!=second.company;
+    first.verifyGroup=first.verifyGroup || second.verifyGroup;
     const auto a=matchCoverage(first,catalog);
     const auto b=matchCoverage(second,catalog);
     // Some orders have additional setup notes below the password. A verified
@@ -204,11 +205,16 @@ Order reconcileScans(Order first, Order second, const VenueCatalog &catalog) {
 static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpected) {
     static const QRegularExpression sensitive(R"((?i)@|\b(?:SSID|password|passphrase|PSK|e-?mail|contact|csr|phone)\b)");
     if (sensitive.match(line).hasMatch()) return;
+    // A crop may include a time field after Notes. Ignore only complete
+    // metadata lines, never a time followed by a room or a restriction.
+    static const QRegularExpression timeField(
+        R"((?i)^(?:setup|install|start|end|removal|teardown)\s*(?:time)?\s*[:=]\s*\d{1,2}:\d{2}(?:\s*[ap]m)?$)");
+    if (timeField.match(line).hasMatch()) return;
     static const QRegularExpression room(R"((?i)^(?:please\s+)?(?:use\s+)?(?:AP[\s_-]*groups?|rooms?|meeting rooms?)\s*(?:[:=#-]\s*|\s+)(.+)$)");
     static const QRegularExpression venue(R"((?i)^(?:location|venue|coverage)\s*[:=]\s*(.+)$)");
     static const QRegularExpression title(R"(^([^:]+?)(?:\s+[-\x{2010}-\x{2015}]\s*|\s*[-\x{2010}-\x{2015}]\s+|\s*[\x{2013}\x{2014}]\s*)(.+)$)");
     static const QRegularExpression bareRoom(R"((?i)^[a-z][a-z.' -]{1,48}[\s_#-]*[1-9][0-9]?\.?$)");
-    static const QRegularExpression service(R"((?i)(?::|\s+[-\x{2013}\x{2014}])\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)\b\s*$)");
+    static const QRegularExpression service(R"((?i)(?::|\s*\||\s+[-\x{2013}\x{2014}])\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)(?:\s+internet)?\b\s*$)");
     static const QRegularExpression trailingRoom(R"((?i)^(.+?)\s+(?:AP[\s_-]*group|room)(?:\s+only)?\.?$)");
     static const QRegularExpression only(R"((?i)\s+only\.?$)");
     const auto addPlace=[&](QString description) {
@@ -341,6 +347,71 @@ Order parse(const QString &text) {
     return out;
 }
 
+// Windows sometimes drops the title separator, confuses similar glyphs or
+// introduces spaces within a room name. Only repair the numbered suffix of
+// the order heading. The normal parser still checks notes and restrictions.
+Order parseScreenshot(const QStringList &lines,const VenueCatalog &catalog) {
+    auto order=parse(lines.join('\n'));
+    if (catalog.rooms.isEmpty() || order.roomLabels.size()>1
+        || matchCoverage(order,catalog).matched()) return order;
+
+    static const QRegularExpression install(R"((?i)^Install\s+Info\s*#\s*\d+\s*)");
+    static const QRegularExpression divider(R"(\s*[-\x{2010}-\x{2015}]\s*)");
+    static const QRegularExpression section(R"(^(.+?)\s*#?([1-9][0-9]?)\.?$)");
+    static const QRegularExpression unsafe(
+        R"((?i)[@:;/,+&=]|\b(?:ssid|password|passphrase|psk|contact|notes|room[s]?|except|without|exclude\w*|only|not|no|or|and|buyout|coverage|group[s]?)\b)");
+    const auto letters=[](QString text) {
+        return text.toCaseFolded().remove(' ').replace('0','o').replace('1','i').replace('l','i');
+    };
+    bool afterNumber=false;
+    for (int i=0;i<lines.size();++i) {
+        auto title=lines[i].simplified();
+        if (title.isEmpty()) continue;
+        const auto number=install.match(title);
+        if (number.hasMatch()) {
+            afterNumber=true;
+            title=title.mid(number.capturedEnd());
+            if (title.isEmpty()) continue;
+        }
+        if (unsafe.match(title).hasMatch()) break;
+        const auto part=section.match(title);
+        if (!part.hasMatch()) {
+            if (afterNumber || i>=2) break;
+            continue;
+        }
+        const auto prefix=part.captured(1).trimmed();
+        const int dash=prefix.lastIndexOf(divider);
+        // Without a separator, require a company heading rather than a
+        // free-form instruction. Do not use a fragment of a second room.
+        if (dash<0 && (!afterNumber || prefix.count(' ')<2)) break;
+        const QString roomSide=dash<0?prefix:prefix.mid(dash).remove(divider);
+        QSet<QString> names;
+        for (const auto &area:{"Legacy","Expansion","Encore"}) {
+            for (const auto &name:catalog.buyouts.value(area)) {
+                if (name.size()<5 || !catalog.rooms.contains(name) || name.contains('|')) continue;
+                const auto key=letters(venueKey(name));
+                if (dash>=0 ? letters(roomSide)==key : letters(roomSide.section(' ',-1))==key)
+                    names.insert(name);
+            }
+        }
+        if (names.size()!=1) break;
+        const auto room=*names.begin()+" "+part.captured(2);
+        const auto company=dash<0?prefix.section(' ',0,-2).trimmed():prefix.left(dash).trimmed();
+        if (company.isEmpty() || company.contains(QRegularExpression(R"(\d$)"))) break;
+        QStringList repaired=lines;
+        repaired[i]=number.captured(0)+company+" - "+room;
+        auto candidate=parse(repaired.join('\n'));
+        const auto coverage=matchCoverage(candidate,catalog);
+        if (coverage.groups.size()==1 && coverage.buyouts.isEmpty()
+            && candidate.ssid==order.ssid && candidate.password==order.password) {
+            candidate.verifyGroup=true;
+            return candidate;
+        }
+        break;
+    }
+    return order;
+}
+
 bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const VenueCatalog &catalog,
             const QImage &screenshot) {
     QDialog dialog(parent);
@@ -424,6 +495,10 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     layout->addWidget(box);
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
     QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    VenueCatalog other;
+    other.buyouts=catalog.otherAreas;
+    for (const auto &groups:other.buyouts)
+        for (const auto &group:groups) other.rooms.insert(group,group);
     auto updateChoices=[&](const Order &o) {
         suggestion=matchCoverage(o,catalog);
         verifyGroup=o.verifyGroup;
@@ -440,7 +515,11 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
             coverage->addItem(text,"suggest");
             coverage->setItemData(0,text,Qt::ToolTipRole);
         }
-        if (o.venueUncertain && o.conflictingGroups.size()==2)
+        const auto elsewhere=suggestion.matched()?Coverage{}:matchCoverage(o,other);
+        if (elsewhere.groups.size()==1 && !catalog.otherTab.isEmpty())
+            reason=elsewhere.groups.first()+" is available under "+catalog.otherTab+
+                ". Check the controller tab before applying.";
+        else if (o.venueUncertain && o.conflictingGroups.size()==2)
             reason="Different matches: "+o.conflictingGroups.join(" and ")+". Enter the correct room above.";
         else if (o.venueUncertain)
             reason="Coverage could not be confirmed. Enter the room above or select groups on the form.";

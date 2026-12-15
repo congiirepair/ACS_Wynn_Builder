@@ -12,6 +12,9 @@ struct VenueCatalog {
     QMap<QString,QString> rooms; // Controller AP name -> display name
     QMap<QString,QStringList> buyouts;
     int selectedCount = 0;
+    // Used only for a wrong-tab hint. Never applied to this controller.
+    QMap<QString,QStringList> otherAreas;
+    QString otherTab;
 };
 struct Coverage {
     QStringList buyouts, groups;
@@ -29,6 +32,7 @@ struct Order {
     bool uncertain = false;
 };
 Order parse(const QString &text);
+Order parseScreenshot(const QStringList &lines, const VenueCatalog &catalog);
 Coverage matchCoverage(const Order &order,const VenueCatalog &catalog);
 Order reconcileScans(Order first, Order second, const VenueCatalog &catalog);
 Order recognize(const QImage &image, const VenueCatalog &catalog = {});

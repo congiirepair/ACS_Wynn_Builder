@@ -3847,15 +3847,21 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         if (!tree) return;
         OrderImport::VenueCatalog catalog;
         QMap<QString,QCheckBox*> areas;
+        const QMap<QString,QStringList> stationAreas{
+            {"Red Rock",apData.redRock},{"GVR",apData.gvr},{"Durango",apData.durango}};
+        const QMap<QString,QStringList> wynnAreas{
+            {"Legacy",apData.wynnLegacy},{"Encore",apData.encoreMain},{"Expansion",apData.wynnExpansion}};
+        const bool wynnMode=cisco || site==WynnEncore;
+        catalog.otherAreas=wynnMode?stationAreas:wynnAreas;
+        catalog.otherTab=wynnMode?"Aruba > Stations Casinos":"Aruba > Wynn & Encore or Cisco";
         if (!cisco && site==Stations) {
             areas={{"Red Rock",ui->chk_s_redrock},{"GVR",ui->chk_s_gvr},{"Durango",ui->chk_s_durango}};
-            catalog.buyouts={{"Red Rock",apData.redRock},{"GVR",apData.gvr},{"Durango",apData.durango}};
+            catalog.buyouts=stationAreas;
         } else if (!towers) {
             areas={{"Legacy",cisco?chk_cisco_legacy:ui->chk_wynn_legacy},
                    {"Encore",cisco?chk_cisco_encore:ui->chk_encore_conv},
                    {"Expansion",cisco?chk_cisco_expansion:ui->chk_wynn_exp}};
-            catalog.buyouts={{"Legacy",apData.wynnLegacy},{"Encore",apData.encoreMain},
-                             {"Expansion",apData.wynnExpansion}};
+            catalog.buyouts=wynnAreas;
         }
         catalog.selectedCount=(cisco?getCiscoWynnApGroups():getSelectedGroups()).size();
         QList<QTreeWidgetItem*> items;
