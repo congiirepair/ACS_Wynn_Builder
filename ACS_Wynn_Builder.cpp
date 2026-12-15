@@ -954,25 +954,29 @@ int progressStepForCommandCount(int commandCount)
     return qMax(10, commandCount / 10);
 }
 
+// ACS_Office is shared and must already exist, even though it has the custom prefix.
+const QString kOfficeGroup = QStringLiteral("ACS_Office");
+
+bool existingTowersDestination(const QString &name) {
+    static const QRegularExpression digi(R"(^DigiValet-Villa-RM-[0-9]{3,5}\z)");
+    return name==kOfficeGroup || name=="Fairway-Villa-Wireless" || digi.match(name).hasMatch();
+}
+
 #ifdef ACS_ROOM_WORKFLOW
 const QStringList& kTowersRoles = Rooms::roles();
 #else
 const QStringList kTowersRoles{"10Mbps-Per-User","25Mbps-Per-User","50Mbps-Per-User","100Mbps-Per-User"};
 enum TowersOperation { NewWlan, LinkWlan, GroupOnly };
 
-bool villaDestination(const QString &name) {
-    static const QRegularExpression digi(R"(^DigiValet-Villa-RM-[0-9]{3,5}\z)");
-    return name=="Fairway-Villa-Wireless" || digi.match(name).hasMatch();
-}
-
 bool customDestination(const QString &name) {
     static const QRegularExpression acs(R"(^ACS_[A-Za-z0-9][A-Za-z0-9_-]{0,26}\z)");
-    return acs.match(name).hasMatch() && !name.contains("DigiValet",Qt::CaseInsensitive);
+    return acs.match(name).hasMatch() && name.compare(kOfficeGroup,Qt::CaseInsensitive)!=0
+        && !name.contains("DigiValet",Qt::CaseInsensitive);
 }
 
 bool allowedTowersGroup(const QString &name,const ApGroupData &data) {
     if (customDestination(name)) return true;
-    if (!villaDestination(name)) return false;
+    if (!existingTowersDestination(name)) return false;
     for (const auto &category:data.towersCategories)
         if (category.second.contains(name)) return true;
     return false;
@@ -1278,7 +1282,7 @@ QString buildArubaConfig(const QString& ssid,
             return "! ERROR: Use the Towers form to generate an ACS WLAN.";
         for (const auto &g:groups)
             if (!allowedTowersGroup(g,apData))
-                return "! ERROR: Towers only supports custom ACS groups and the listed villa groups.";
+                return "! ERROR: Towers only supports custom ACS groups and the listed existing groups.";
     }
 #endif
     if (!splashPage && auth!="Open" && auth!="WPA2-PSK")
@@ -1498,6 +1502,7 @@ QString buildCiscoWlanConfig(const QString& ssid,
 // FIX (C++ Code): Replaced 14 chained replace() calls with a static QMap.
 // Adding or editing a mapping is now one line instead of a hunt-and-paste.
 QString getCleanName(const QString& raw) {
+    if (raw==kOfficeGroup) return raw;
     static const QList<QPair<QString, QString>> replacements = {
         {"ACS-RR-Office",                  "ACS Office"},
         {"ACS_GVR_Office",                 "ACS Office"},
@@ -2355,7 +2360,7 @@ static QString checkTowersDefinitions(const QString &script,const QString &listi
             const auto type=match.captured(1),name=match.captured(2);
             const bool exists=names.value(type).contains(name);
             if (type=="ap-group") {
-                if (!exists && (villaDestination(name) || detach))
+                if (!exists && (existingTowersDestination(name) || detach))
                     return "Selected group is missing. No configuration commands sent.";
                 if (exists && groupOnly)
                     return "This ACS group already exists. No configuration commands sent.";
@@ -3100,14 +3105,16 @@ static void populateArubaTree(QTreeWidget* tree, int siteIndex, const ApGroupDat
         for (const auto& category : apData.towersCategories)
             addTreeCategory(tree, category.first, category.second);
 #else
-        QStringList fairway, digi;
+        QStringList office, fairway, digi;
         for (const auto &category:apData.towersCategories) {
             for (const auto &g:category.second) {
-                if (!villaDestination(g)) continue;
-                if (g.startsWith("DigiValet")) digi<<g;
+                if (!existingTowersDestination(g)) continue;
+                if (g==kOfficeGroup) office<<g;
+                else if (g.startsWith("DigiValet")) digi<<g;
                 else fairway<<g;
             }
         }
+        if (!office.isEmpty()) addTreeCategory(tree,"ACS",office);
         if (!fairway.isEmpty()) addTreeCategory(tree,"Fairway Villa",fairway);
         if (!digi.isEmpty()) addTreeCategory(tree,"DigiValet Villa Rooms",digi);
 #endif
@@ -4876,16 +4883,15 @@ void ACS_Wynn_Builder::syncTowersForm() {
         btnSelectApGroups->setToolTip("Select AP groups (Ctrl+F)");
         return;
     }
-    // A script targets an ACS group OR villa groups. Never combine the
-    // customer group creation path with a change to a shared villa group.
+    // Keep custom group creation separate from changes to shared groups.
     const auto selected=getSelectedGroups();
-    const bool villas=!selected.isEmpty() && villaDestination(selected.first());
+    const bool shared=!selected.isEmpty() && existingTowersDestination(selected.first());
     const bool custom=!towersGroupName().isEmpty();
-    towersGroup->setEnabled(!villas);
-    towersGroup->setPlaceholderText(villas?"Clear villa selection to use a custom group":
+    towersGroup->setEnabled(!shared);
+    towersGroup->setPlaceholderText(shared?"Clear selected groups to use a custom group":
         groupOnly?"Example: ACS_OpenAI":"Example: ACS_OpenAI (optional)");
     btnSelectApGroups->setEnabled(!custom);
-    btnSelectApGroups->setToolTip(custom?"Clear the custom group to choose villa groups.":"Choose DigiValet or Fairway Villa groups (Ctrl+F)");
+    btnSelectApGroups->setToolTip(custom?"Clear the custom group to select existing groups.":"Choose ACS_Office, Fairway Villa or DigiValet groups (Ctrl+F)");
 }
 
 bool ACS_Wynn_Builder::confirmTowersDeployment(bool detach) {
@@ -4902,6 +4908,7 @@ bool ACS_Wynn_Builder::confirmTowersDeployment(bool detach) {
     if (groups.isEmpty()) details << "No group will broadcast this WLAN.";
     else if (groups.size()<=5) details << "" << groups.join("\n");
     else details << "" << QString("%1 groups selected. Open Details to review all groups.").arg(groups.size());
+    if (groups.contains(kOfficeGroup)) details << "This affects every AP in ACS_Office.";
     if (groups.contains("Fairway-Villa-Wireless")) details << "This affects every AP in Fairway Villa.";
     QMessageBox dialog(QMessageBox::Warning,"Review Wynn Towers",QString(),QMessageBox::Cancel,this);
     dialog.setTextFormat(Qt::PlainText);
@@ -4922,11 +4929,14 @@ QString ACS_Wynn_Builder::towersScript(bool detach) {
     const QString profile=action==LinkWlan?towersExisting->text().trimmed():towersProfileName(ssid);
     if (target.ip.isEmpty() || target.path!=towersConfigNode)
         return "! ERROR: Verify the Towers controller and configuration node.";
+    if (custom.compare(kOfficeGroup,Qt::CaseInsensitive)==0)
+        return action==GroupOnly ? "! ERROR: ACS_Office is reserved. Choose a different group name."
+            : "! ERROR: Clear the custom name and choose ACS_Office in Select groups.";
     if (!custom.isEmpty() && (!customDestination(custom) || groups!=QStringList{custom}))
         return "! ERROR: Enter a single ACS group with 1-27 letters, digits, hyphens or underscores after ACS_. Start with a letter or digit.";
     for (const auto &g:groups)
         if (!allowedTowersGroup(g,apData))
-            return "! ERROR: Unsupported AP group. Choose a listed villa group or a custom ACS group.";
+            return "! ERROR: Unsupported AP group. Choose a listed group or a custom ACS group.";
     if (action==GroupOnly && (detach || custom.isEmpty()))
         return "! ERROR: Enter the name of the ACS group to create.";
     if (action!=GroupOnly && (profile.isEmpty() || !safeCliValue(profile)))
@@ -4936,7 +4946,7 @@ QString ACS_Wynn_Builder::towersScript(bool detach) {
             ui->entry_psk->text(),towersRole->currentText(),chkHideSsid->isChecked(),
             chkArubaSplashPage->isChecked(),WynnTowers,groups,apData,profile);
     }
-    if (groups.isEmpty()) return "! ERROR: Select villa groups or enter a custom ACS group.";
+    if (groups.isEmpty()) return "! ERROR: Select existing groups or enter a custom ACS group.";
     if (detach && (!profile.startsWith("ACS_") || profile.size()<=4))
         return "! ERROR: Removal is limited to ACS virtual AP profiles.";
     QStringList lines;
@@ -4988,7 +4998,8 @@ QString ACS_Wynn_Builder::buildPreviewList() {
             rows << previewField("Profile",towersExisting->text().trimmed());
         rows << previewGroups(groups);
         if (action==NewWlan && groups.isEmpty()) rows<<"WLAN only. No AP group will broadcast it.";
-        else if (groups.contains("Fairway-Villa-Wireless")) rows<<"Fairway applies to every AP in that group.";
+        if (groups.contains(kOfficeGroup)) rows<<"This affects every AP in ACS_Office.";
+        if (groups.contains("Fairway-Villa-Wireless")) rows<<"Fairway applies to every AP in that group.";
         else if (!groups.isEmpty() && customDestination(groups.first()))
             rows<<"No APs will move. Existing hotel WLANs are not copied.";
         return rows.join("\n\n");
@@ -5120,7 +5131,7 @@ void ACS_Wynn_Builder::on_btn_select_ap_groups_clicked() {
 #ifndef ACS_ROOM_WORKFLOW
     if (!isCiscoMode && ui->siteTabs->currentIndex()==WynnTowers) {
         if (!towersGroupName().isEmpty() || towersAction->currentIndex()==GroupOnly) return;
-        showApGroupSelectorDialog("Select DigiValet or Fairway Villa groups",tree_towers);
+        showApGroupSelectorDialog("Select existing Wynn Towers AP groups",tree_towers);
         return;
     }
 #endif

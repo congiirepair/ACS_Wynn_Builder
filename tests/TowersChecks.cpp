@@ -74,9 +74,13 @@ int main(int argc,char **argv) {
     CHECK(role->count()==4 && role->currentText()=="50Mbps-Per-User");
     CHECK(!deploy->isEnabled() && ssid->isVisible() && !existing->isVisible());
     const auto tree=tabs->widget(WynnTowers)->findChild<QTreeWidget*>();
-    CHECK(tree && tree->topLevelItemCount()==2);
-    auto *fair=tree->topLevelItem(0);
-    auto *digi=tree->topLevelItem(1);
+    CHECK(tree && tree->topLevelItemCount()==3);
+    auto *acs=tree->topLevelItem(0);
+    auto *fair=tree->topLevelItem(1);
+    auto *digi=tree->topLevelItem(2);
+    CHECK(acs->childCount()==1 && acs->child(0)->data(0,Qt::UserRole)=="ACS_Office");
+    auto *office=acs->child(0);
+    CHECK(office->text(0)=="ACS_Office" && office->checkState(0)==Qt::Unchecked);
     CHECK(fair->childCount()==1 && fair->child(0)->data(0,Qt::UserRole)=="Fairway-Villa-Wireless");
     CHECK(digi->childCount()==72);
     auto generate=[&]{create->click();return out->toPlainText();};
@@ -172,6 +176,10 @@ int main(int argc,char **argv) {
     }
     action->setCurrentIndex(GroupOnly);
     CHECK(!ssid->isVisible() && !psk->isVisible() && !remove->isVisible());
+    for (auto reserved:{"Office","ACS_Office","acs_office"}) {
+        group->setText(reserved);
+        CHECK(generate().startsWith("! ERROR: ACS_Office is reserved"));
+    }
     group->setText("Summit");
     auto emptyGroup=generate();
 #ifndef ACS_QA_BUILD
@@ -197,8 +205,12 @@ int main(int argc,char **argv) {
         auto *search=dialog->findChild<QLineEdit*>();
         if (!list || !search) {dialog->reject();return;}
         dialog->grab().save("picker.png");
+        search->setText("acs_office");
+        auto *entry=list->topLevelItem(0)->child(0);
+        if (entry->isHidden() || entry->text(0)!="ACS_Office") {dialog->reject();return;}
+        entry->setCheckState(0,Qt::Checked);
         search->setText("60601");
-        auto *rooms=list->topLevelItem(1);
+        auto *rooms=list->topLevelItem(2);
         for (int i=0;i<rooms->childCount();++i) {
             auto *child=rooms->child(i);
             if (child->text(0).endsWith("60601") && !child->isHidden()) {
@@ -210,7 +222,17 @@ int main(int argc,char **argv) {
     CHECK(QMetaObject::invokeMethod(&window,"on_btn_select_ap_groups_clicked") && pickerWorked);
     CHECK(!group->isEnabled());
     existing->setText("ACS_Sample");
-    CHECK(generate().contains("ap-group \"DigiValet-Villa-RM-60601\""));
+    const auto mixed=generate();
+    CHECK(mixed.contains("ap-group \"DigiValet-Villa-RM-60601\""));
+    CHECK(mixed.contains("ap-group \"ACS_Office\"") && mixed.count("\nap-group ")==2);
+    CHECK(!mixed.contains("Fairway-Villa-Wireless") && !mixed.contains("ap-regroup"));
+    const auto missingOffice=baseline+"ap-group \"DigiValet-Villa-RM-60601\"\nwlan virtual-ap \"ACS_Sample\"\n";
+    CHECK(checkTowersDefinitions(mixed,missingOffice).contains("Selected group is missing"));
+    CHECK(checkTowersDefinitions(mixed,missingOffice+"ap-group \"ACS_Office\"\n").isEmpty());
+#ifndef ACS_QA_BUILD
+    CHECK(review("every AP in ACS_Office"));
+#endif
+    office->setCheckState(0,Qt::Unchecked);
     fair->child(0)->setCheckState(0,Qt::Checked);
     snap("villas",860,560);
     link=generate();
@@ -233,9 +255,12 @@ int main(int argc,char **argv) {
     for(int n=0;n<digi->childCount();++n)
         digi->child(n)->setCheckState(0,Qt::Unchecked);
     CHECK(generate().contains("Unassigned WLAN"));
-    for(int n=0;n<digi->childCount();++n) {
-        auto *item=digi->child(n);
+    QList<QTreeWidgetItem*> sharedGroups{office};
+    for(int n=0;n<digi->childCount();++n) sharedGroups.append(digi->child(n));
+    for(auto *item:sharedGroups) {
         item->setCheckState(0,Qt::Checked);
+        CHECK(!group->isEnabled());
+        if (item==office) CHECK(out->toPlainText().contains("every AP in ACS_Office"));
         auto result=generate();
         CHECK(matchesArubaTarget(result,WynnTowers,checked));
         const QString name=item->data(0,Qt::UserRole).toString();
@@ -254,6 +279,7 @@ int main(int argc,char **argv) {
         existing->setText("Existing");
         const auto attach=generate();
         CHECK(attach.endsWith("\nconfigure terminal\n"+QString(membership).replace("ACS_Example Guest","Existing")));
+        CHECK(!checkTowersDefinitions(attach,baseline).isEmpty());
         CHECK(checkTowersDefinitions(attach,defs).isEmpty());
         action->setCurrentIndex(NewWlan);
         CHECK(result.contains("ap-group \""+item->data(0,Qt::UserRole).toString()+"\"") && !result.contains("ap-regroup"));

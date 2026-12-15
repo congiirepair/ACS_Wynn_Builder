@@ -75,6 +75,12 @@
         "config_path": "/md/WYNN-ENCORE",
         "categories": [
             {
+                "name": "ACS",
+                "groups": [
+                    "ACS_Office"
+                ]
+            },
+            {
                 "name": "DigiValet Villa Rooms",
                 "groups": [
                     "DigiValet-Villa-RM-101",
