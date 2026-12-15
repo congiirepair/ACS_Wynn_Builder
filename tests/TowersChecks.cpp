@@ -93,14 +93,14 @@ int main(int argc,char **argv) {
     CHECK(plain.contains("Unassigned WLAN") && !plain.contains("ap-group \"") && plain.contains("forward-mode tunnel"));
     group->setText("OpenAI");
     vlan->setText("205");
-    CHECK(out->toPlainText().contains("ACS_OpenAI"));
+    CHECK(out->toPlainText().contains("ACS_OpenAI") && !out->toPlainText().contains("ACS_Example"));
     snap("custom");
     for (int i=0;i<4;++i) {
         role->setCurrentIndex(i);
         auto script=generate();
         CHECK(script.contains("initial-role \""+role->currentText()+"\""));
         CHECK(script.contains("ap-group \"ACS_OpenAI\"") && script.contains("vlan 205"));
-        CHECK(script.contains("essid \"Example Guest\"") && script.contains("virtual-ap \"ACS_Example Guest\""));
+        CHECK(script.contains("essid \"Example Guest\"") && script.contains("virtual-ap \"Example Guest\""));
         CHECK(!script.contains("ap-regroup") && !script.contains("Catwalk"));
 #ifdef ACS_QA_BUILD
         CHECK(!deploy->isEnabled());
@@ -109,16 +109,62 @@ int main(int argc,char **argv) {
 #endif
     }
     const auto newScript=out->toPlainText();
+    CHECK(!newScript.contains("ACS_Example Guest"));
+    const QStringList profileTypes{"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile",
+                                   "aaa profile","aaa authentication dot1x"};
+    for (const auto &type:profileTypes) CHECK(newScript.contains("\n"+type+" \"Example Guest\"\n"));
+    auto definitionsFor=[&](const QString &name) {
+        QString definitions;
+        for (const auto &type:profileTypes) definitions+=type+" \""+name+"\"\n";
+        return definitions;
+    };
     const QString baseline="ap-group \"Fairway-Villa-Wireless\"\n"
         "wlan virtual-ap \"Existing\"\nwlan ssid-profile \"Existing\"\nwlan ht-ssid-profile \"Existing\"\n"
         "aaa profile \"Existing\"\naaa authentication dot1x \"Existing\"\n";
     CHECK(checkTowersDefinitions(newScript,baseline).isEmpty());
     CHECK(!checkTowersDefinitions(newScript,QString()).isEmpty());
     CHECK(!checkTowersDefinitions(newScript,baseline+"--More--").isEmpty());
-    for (auto type:{"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile","aaa profile","aaa authentication dot1x"}) {
-        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"ACS_Example Guest\"\n").isEmpty());
-        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"acs_example guest\"\n").isEmpty());
+    for (const auto &type:profileTypes) {
+        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"Example Guest\"\n").isEmpty());
+        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"example guest\"\n").isEmpty());
     }
+    const auto readTest=[&](const QString &fault=QString()) {
+        QStringList steps;
+        const auto result=verifyTowersBeforeConfig(newScript,towersConfigNode,[&](QString cmd,QString &reply) {
+            steps<<cmd;
+            const auto filter=cmd.section(" | include ",-1);
+            reply=cmd+"\r\n";
+            if (filter=="ap-group") reply+="ap-group \"Fairway-Villa-Wireless\"\r\n";
+            if (filter=="virtual-ap") {
+                reply+="   virtual-ap \"Example Guest\"\r\nwlan virtual-ap \"Other\"\r\n";
+                if (fault=="collision") reply+="wlan virtual-ap \"example guest\"\r\n";
+                if (fault=="malformed") reply+="wlan virtual-ap \"unfinished\r\n";
+                if (fault=="pager") reply+="--More--";
+                if (fault=="timeout") return false;
+                if (fault=="reject") reply+="% Invalid input detected at '^' marker. private-detail\r\n";
+            }
+            if (filter=="ssid-profile") {
+                reply+="  ssid-profile \"Example Guest\"\r\nwlan ssid-profile \"Other\"\r\n";
+                if (fault!="missing") reply+="wlan ht-ssid-profile \"Other\"\r\n";
+            }
+            if (filter=="aaa") reply+="aaa authentication-server internal\r\n  aaa-profile \"Other\"\r\n"
+                "aaa profile \"Other\"\r\naaa authentication dot1x \"Other\"\r\n";
+            reply+=fault=="node"?"(TEST) [mm] #":"(TEST) [WYNN-ENCORE] #";
+            return true;
+        });
+        if (fault.isEmpty() && (steps!=QStringList{"no paging","show configuration effective | include ap-group",
+            "show configuration effective | include virtual-ap","show configuration effective | include ssid-profile",
+            "show configuration effective | include aaa"})) return QString("Unexpected preflight reads");
+        return result;
+    };
+    CHECK(readTest().isEmpty());
+    for (const auto &fault:{"node","collision","malformed","pager","timeout","reject","missing"}) {
+        const auto error=readTest(fault);
+        CHECK(!error.isEmpty() && !error.contains("private-detail"));
+    }
+    CHECK(readTest("reject").contains("virtual-ap") && readTest("missing").contains("ht-ssid-profile"));
+    CHECK(checkTowersDefinitions(newScript,baseline+"aaa profile \x1b[30m\"ExAmple Guest\"\x1b[0m\n").contains("existing"));
+    CHECK(checkTowersDefinitions(newScript,baseline+"aaa profile default\n").isEmpty());
     ApGroupData checked;
     loadWynnTowers(bundledTowersConfig(),checked);
     auto bad=bundledTowersConfig();
@@ -128,6 +174,13 @@ int main(int argc,char **argv) {
     CHECK(invalid.towers.ip.isEmpty());
     CHECK(newScript.contains("\ncd /md/WYNN-ENCORE\nconfigure terminal\n"));
     CHECK(matchesArubaTarget(newScript,WynnTowers,checked));
+    for (const QString &name:QStringList{"Demo1","ACS_Manual",QString(32,'x')}) {
+        const auto sample=buildArubaConfig(name,"","Open","","",false,false,WynnTowers,{},checked,name);
+        CHECK(sample.contains("essid \""+name+"\"") && !sample.contains("ACS_WLAN_"));
+        for (const auto &type:profileTypes) CHECK(sample.contains("\n"+type+" \""+name+"\"\n"));
+    }
+    CHECK(buildArubaConfig("Demo","","Open","","",false,false,WynnTowers,{},checked,"ACS_Demo").startsWith("! ERROR:"));
+    CHECK(buildArubaConfig(QString(33,'x'),"","Open","","",false,false,WynnTowers,{},checked,QString(33,'x')).startsWith("! ERROR:"));
     CHECK(!matchesArubaTarget(newScript,WynnEncore,checked));
     CHECK(!matchesArubaTarget(newScript+"\ncd /mm",WynnTowers,checked));
     CHECK(!matchesArubaTarget(QString(newScript).replace("cd /md/","change-config-node /md/"),WynnTowers,checked));
@@ -151,6 +204,20 @@ int main(int argc,char **argv) {
                 && box->text().contains("/md/WYNN-ENCORE") && box->text().contains(checked.towers.ip)
                 && box->defaultButton()==box->button(QMessageBox::Cancel)
                 && !box->text().contains("test-key-only");
+            if (target.startsWith("Detach ")) {
+                auto *confirm=box->checkBox();
+                QPushButton *apply=nullptr;
+                for (auto *b:box->buttons())
+                    if (box->buttonRole(b)==QMessageBox::AcceptRole) apply=qobject_cast<QPushButton*>(b);
+                ok=ok && confirm && !confirm->isChecked() && apply && !apply->isEnabled();
+                if (ok) {
+                    box->grab().save("detach-review.png");
+                    confirm->click();
+                    ok=apply->isEnabled();
+                    confirm->click();
+                    ok=ok && !apply->isEnabled();
+                }
+            } else ok=ok && !box->checkBox();
             box->reject();
         });
         deploy->click();
@@ -167,9 +234,18 @@ int main(int argc,char **argv) {
     remove->click();
     const auto removal=out->toPlainText();
 #ifndef ACS_QA_BUILD
-    CHECK(review("Detach ACS_Example Guest"));
+    CHECK(review("Detach Example Guest"));
 #endif
-    CHECK(removal.contains("no virtual-ap \"ACS_Example Guest\"") && !removal.contains("no wlan") && !removal.contains("no ap-group"));
+    CHECK(removal.contains("no virtual-ap \"Example Guest\"") && !removal.contains("no wlan") && !removal.contains("no ap-group"));
+    const auto customDefs=baseline+"ap-group \"ACS_OpenAI\"\n";
+    const auto allFive=definitionsFor("Example Guest");
+    CHECK(checkTowersDefinitions(removal,customDefs+allFive).isEmpty());
+    for (const auto &type:profileTypes) {
+        auto partial=allFive;
+        partial.replace(type+" \"Example Guest\"",type+" \"example guest\"");
+        CHECK(!checkTowersDefinitions(removal,customDefs+partial).isEmpty());
+    }
+    CHECK(!checkTowersDefinitions(removal,baseline+allFive).isEmpty());
     for(auto invalid:{"ACS_","unwanted\"","Name;end","test name","DigiValet-Sample","too-long-for-an-acs-group-name-example"}) {
         group->setText(invalid);
         CHECK(generate().startsWith("! ERROR:"));
@@ -189,12 +265,20 @@ int main(int argc,char **argv) {
           !emptyGroup.contains("aaa ") && !emptyGroup.contains("wlan ssid") && !emptyGroup.contains("test-key-only"));
     snap("group-only");
     action->setCurrentIndex(LinkWlan);
+    group->setText("OpenAI");
     existing->setText("Hotel-Services");
     CHECK(existing->isVisible() && !ssid->isVisible() && !imports->isVisible());
     auto link=generate();
     CHECK(link.contains("virtual-ap \"Hotel-Services\"") && !link.contains("wlan virtual-ap") && !link.contains("aaa profile"));
     remove->click();
+    CHECK(checkTowersDefinitions(out->toPlainText(),customDefs+"wlan virtual-ap \"Hotel-Services\"\n").contains("No exact"));
+    existing->setText("default");
+    remove->click();
     CHECK(out->toPlainText().startsWith("! ERROR:"));
+    existing->setText("ACS_Legacy");
+    remove->click();
+    CHECK(out->toPlainText().contains("no virtual-ap \"ACS_Legacy\""));
+    CHECK(checkTowersDefinitions(out->toPlainText(),customDefs+definitionsFor("ACS_Legacy")).isEmpty());
     group->clear();
     CHECK(generate().startsWith("! ERROR:"));
     bool pickerWorked=false;
@@ -264,7 +348,7 @@ int main(int argc,char **argv) {
         auto result=generate();
         CHECK(matchesArubaTarget(result,WynnTowers,checked));
         const QString name=item->data(0,Qt::UserRole).toString();
-        const QString membership="ap-group \""+name+"\"\n  virtual-ap \"ACS_Example Guest\"\n!\nend\nwrite memory";
+        const QString membership="ap-group \""+name+"\"\n  virtual-ap \"Example Guest\"\n!\nend\nwrite memory";
         CHECK(result.count("\nap-group ")==1 && result.endsWith(membership));
         CHECK(!result.contains("\n  no virtual-ap ") && !result.contains("\nno ap-group "));
         const QString defs=baseline+"ap-group \""+name+"\"\n";
@@ -274,11 +358,12 @@ int main(int argc,char **argv) {
         const auto detach=out->toPlainText();
         CHECK(detach.endsWith("\nconfigure terminal\n"+QString(membership).replace("  virtual-ap ","  no virtual-ap ")));
         CHECK(!checkTowersDefinitions(detach,defs).isEmpty());
-        CHECK(checkTowersDefinitions(detach,defs+"wlan virtual-ap \"ACS_Example Guest\"\n").isEmpty());
+        CHECK(!checkTowersDefinitions(detach,defs+"wlan virtual-ap \"Example Guest\"\n").isEmpty());
+        CHECK(checkTowersDefinitions(detach,defs+allFive).isEmpty());
         action->setCurrentIndex(LinkWlan);
         existing->setText("Existing");
         const auto attach=generate();
-        CHECK(attach.endsWith("\nconfigure terminal\n"+QString(membership).replace("ACS_Example Guest","Existing")));
+        CHECK(attach.endsWith("\nconfigure terminal\n"+QString(membership).replace("Example Guest","Existing")));
         CHECK(!checkTowersDefinitions(attach,baseline).isEmpty());
         CHECK(checkTowersDefinitions(attach,defs).isEmpty());
         action->setCurrentIndex(NewWlan);
@@ -332,7 +417,7 @@ int main(int argc,char **argv) {
     for(auto name:{"Wynn-Catwalk-Wireless","Encore-Catwalk-Wireless","Wynn-Roof-Wireless-30Up","Encore-Roof-Wireless-30Up",
                    "DigiValet-Villa-RM-99999","Spa-Villa-Wireless","default","ACS_DigiValet"}) {
         CHECK(!allowedTowersGroup(name,data));
-        CHECK(buildArubaConfig("Example","","Open","","",false,false,WynnTowers,{name},data,"ACS_Example").startsWith("! ERROR:"));
+        CHECK(buildArubaConfig("Example","","Open","","",false,false,WynnTowers,{name},data,"Example").startsWith("! ERROR:"));
     }
     const QString example="Install Info #100001\nSample Events - Wynn Convention and Meeting Space + Expansion: Staff Wi-Fi\n"
         "Onsite Contact: Example Person\n12/16/26 12:00 AM - 01/03/27 11:00 PM : (30) Wireless Devices (25-49)\n"

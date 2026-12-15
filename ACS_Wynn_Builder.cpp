@@ -982,13 +982,6 @@ bool allowedTowersGroup(const QString &name,const ApGroupData &data) {
     return false;
 }
 
-QString towersProfileName(const QString &ssid) {
-    if (ssid.isEmpty()) return {};
-    const auto name=ssid.startsWith("ACS_")?ssid:("ACS_"+ssid);
-    if (name.toUtf8().size()<=32) return name;
-    const auto digest=QCryptographicHash::hash(ssid.toUtf8(),QCryptographicHash::Sha256);
-    return "ACS_WLAN_"+QString::fromLatin1(digest.toHex().left(16));
-}
 #endif
 
 // Role names on Stations are case-sensitive. Its existing 10 Mbps role
@@ -1278,8 +1271,9 @@ QString buildArubaConfig(const QString& ssid,
     if (siteIdx==WynnTowers) {
         if (target.path!=towersConfigNode)
             return "! ERROR: Verify the Towers configuration node.";
-        if (internalName!=towersProfileName(ssid) || !internalName.startsWith("ACS_"))
-            return "! ERROR: Use the Towers form to generate an ACS WLAN.";
+        // Towers creation goes through the reviewed form. Only AP groups get an automatic prefix.
+        if (internalName!=ssid)
+            return "! ERROR: Use the SSID as the profile name in the Towers form.";
         for (const auto &g:groups)
             if (!allowedTowersGroup(g,apData))
                 return "! ERROR: Towers only supports custom ACS groups and the listed existing groups.";
@@ -1315,7 +1309,7 @@ QString buildArubaConfig(const QString& ssid,
     config << "! TARGET SSID: " + ssid;
 #ifndef ACS_ROOM_WORKFLOW
     if (siteIdx==WynnTowers) {
-        config << "! NEW ACS PROFILE: " + profile
+        config << "! NEW WLAN PROFILE: " + profile
                << "! Confirm the profile name is unused before applying.";
         if (groups.isEmpty()) config << "! Unassigned WLAN. No AP group will broadcast it.";
     }
@@ -2335,21 +2329,45 @@ static bool towersPromptMatches(const QString &reply, const QString &node) {
         && prompt.contains("["+node.section('/',-1)+"]");
 }
 
+static const QStringList towersDefinitionTypes{"ap-group","wlan virtual-ap","wlan ssid-profile",
+    "wlan ht-ssid-profile","aaa authentication dot1x","aaa profile"};
+
+static QString towersDefinitionType(const QString &line) {
+    for (const auto &type:towersDefinitionTypes)
+        if (line.startsWith(type) && (line.size()==type.size() || line.at(type.size()).isSpace()))
+            return type;
+    return {};
+}
+
+static QString normalizeTowersListing(QString reply) {
+    static const QRegularExpression ansi(R"(\x1B\[[0-9;?]*[A-Za-z])");
+    return reply.remove(ansi).replace('\r','\n');
+}
+
 // The shared node may already have a profile with this name, even when the
 // selected group does not use it. Read definition names only, before config mode.
 static QString checkTowersDefinitions(const QString &script,const QString &listing) {
     static const QRegularExpression definition(
-        R"rx(^(ap-group|wlan virtual-ap|wlan ssid-profile|wlan ht-ssid-profile|aaa authentication dot1x|aaa profile)\s+"([^"]+)"\s*$)rx");
+        R"rx(^(ap-group|wlan virtual-ap|wlan ssid-profile|wlan ht-ssid-profile|aaa authentication dot1x|aaa profile)\s+(?:"([^"]+)"|([A-Za-z0-9_.:-]+))$)rx");
     const QString incomplete="Cannot verify controller profile and group names. No configuration commands sent.";
     QMap<QString,QSet<QString>> names;
-    if (listing.contains("--More--",Qt::CaseInsensitive)) return incomplete;
-    for (const auto &line:listing.split('\n')) {
-        const auto match=definition.match(line.trimmed());
-        if (match.hasMatch()) names[match.captured(1)].insert(match.captured(2));
-        else if (line.startsWith("wlan ") || line.startsWith("aaa ") || line.startsWith("ap-group "))
-            return incomplete;
+    // Literal include filters also return references and unrelated AAA lines.
+    // Count only definitions. A malformed relevant line could hide a collision.
+    const QString clean=normalizeTowersListing(listing);
+    if (clean.contains("--More--",Qt::CaseInsensitive)) return incomplete;
+    for (const auto &raw:clean.split('\n')) {
+        const QString line=raw.trimmed();
+        const QString type=towersDefinitionType(line);
+        if (type.isEmpty()) continue;
+        const auto match=definition.match(line);
+        const QString name=match.captured(2).isEmpty()?match.captured(3):match.captured(2);
+        if (!match.hasMatch() || name.trimmed().isEmpty() || !safeCliValue(name))
+            return "Cannot read a "+type+" name. No configuration commands sent.";
+        names[type].insert(name);
     }
-    if (names.size()!=6) return incomplete;
+    for (const auto &type:towersDefinitionTypes)
+        if (!names.contains(type))
+            return "No "+type+" definitions returned at the Towers node. No configuration commands sent.";
     const bool creating=script.contains("\nwlan virtual-ap ");
     const bool groupOnly=!creating && !script.contains("\n  virtual-ap ") && !script.contains("\n  no virtual-ap ");
     const bool detach=script.contains("\n  no virtual-ap ");
@@ -2357,7 +2375,8 @@ static QString checkTowersDefinitions(const QString &script,const QString &listi
         const QString line=raw.trimmed();
         const auto match=definition.match(line);
         if (match.hasMatch()) {
-            const auto type=match.captured(1),name=match.captured(2);
+            const auto type=match.captured(1);
+            const auto name=match.captured(2).isEmpty()?match.captured(3):match.captured(2);
             const bool exists=names.value(type).contains(name);
             if (type=="ap-group") {
                 if (!exists && (existingTowersDestination(name) || detach))
@@ -2370,11 +2389,49 @@ static QString checkTowersDefinitions(const QString &script,const QString &listi
                         return "An existing WLAN or AAA profile would be changed. Use Link existing WLAN or choose a different name.";
             }
         } else if (!creating && (line.startsWith("virtual-ap ") || line.startsWith("no virtual-ap "))) {
-            if (!names.value("wlan virtual-ap").contains(line.section('"',1,1)))
+            const auto profile=line.section('"',1,1);
+            if (!names.value("wlan virtual-ap").contains(profile))
                 return "Existing virtual AP profile not found. No configuration commands sent.";
+            if (line.startsWith("no virtual-ap ")) {
+                // This check works on another PC without saving customer data.
+                // Ownership is confirmed separately in the deployment review.
+                if (profile.compare("default",Qt::CaseInsensitive)==0)
+                    return "The default profile is protected. No configuration commands sent.";
+                for (const auto &type:towersDefinitionTypes)
+                    if (type!="ap-group" && !names.value(type).contains(profile))
+                        return "No exact "+type+" match for this WLAN. No configuration commands sent.";
+            }
         }
     }
     return {};
+}
+
+// Keep replies in memory only. Never include controller output in diagnostics.
+static QString verifyTowersBeforeConfig(const QString &script,const QString &node,
+                                       const std::function<bool(const QString&,QString&)> &readCommand) {
+    QString listing;
+    for (const QString &filter:QStringList{"","ap-group","virtual-ap","ssid-profile","aaa"}) {
+        const QString command=filter.isEmpty()?"no paging":"show configuration effective | include "+filter;
+        const QString step=filter.isEmpty()?"disable paging":"read "+filter+" definitions";
+        QString reply;
+        const bool finished=readCommand(command,reply);
+        const auto failed=[&](const QString &why) {
+            return "Could not "+step+" ("+why+"). No configuration commands sent.";
+        };
+        if (reply.contains("--More--",Qt::CaseInsensitive)) return failed("paged output");
+        if (!findCommandErrorLine(command,reply,false).isEmpty()) return failed("controller rejected the command");
+        if (!finished) return failed("incomplete response or timeout");
+        if (!towersPromptMatches(reply,node)) return failed("wrong configuration node");
+        if (filter.isEmpty()) continue;
+        // Only take definitions from their own query. An incidental match in
+        // another response cannot stand in for a missing inventory.
+        const auto rows=normalizeTowersListing(reply).split('\n');
+        for (const auto &raw:rows) {
+            const auto line=raw.trimmed();
+            if (towersDefinitionType(line).contains(filter)) listing+=line+"\n";
+        }
+    }
+    return checkTowersDefinitions(script,listing);
 }
 
 void ControllerSessionManager::deployPersistentInternal(QString script) {
@@ -2433,13 +2490,9 @@ void ControllerSessionManager::deployPersistentInternal(QString script) {
                 const QByteArray bytes=(command+"\n").toUtf8();
                 return ssh_channel_write(channel,bytes.constData(),uint32_t(bytes.size()))==bytes.size()
                     && waitForCommandCompletion(channel,readBuf,sizeof(readBuf),kCommandQuietWindowMs,30000,
-                        CommandCompletionSignal::RequiredPrompt,&reply)
-                    && towersPromptMatches(reply,towersNode) && findCommandErrorLine(command,reply,false).isEmpty();
+                        CommandCompletionSignal::RequiredPrompt,&reply);
             };
-            QString paging,listing;
-            const QString query=R"cli(show configuration effective | include "^(ap-group |wlan (virtual-ap|ssid-profile|ht-ssid-profile) |aaa (profile|authentication dot1x) )")cli";
-            const bool complete=readNames("no paging",paging) && readNames(query,listing);
-            const QString problem=checkTowersDefinitions(script,complete?listing:QString());
+            const QString problem=verifyTowersBeforeConfig(script,towersNode,readNames);
             if (!problem.isEmpty()) {
                 closeSession();
                 emit connectionStateChanged(false,false,QString(),QString());
@@ -4897,14 +4950,15 @@ void ACS_Wynn_Builder::syncTowersForm() {
 bool ACS_Wynn_Builder::confirmTowersDeployment(bool detach) {
     const auto groups=getSelectedGroups();
     const int action=towersAction->currentIndex();
-    const QString profile=action==LinkWlan?towersExisting->text().trimmed():towersProfileName(ui->entry_essid->text().trimmed());
+    const QString profile=action==LinkWlan?towersExisting->text().trimmed():ui->entry_essid->text().trimmed();
     QStringList details;
     details << siteDisplayName(WynnTowers)+"   "+apData.towers.ip << apData.towers.path << "";
-    if (detach) details << "Detach "+profile+" from the selected groups. The profile will remain.";
+    if (detach) details << "Detach "+profile+" from the selected groups. The profile will remain."
+                        << "The controller must have all five matching WLAN and AAA profiles.";
     else if (action==GroupOnly) details << "Create a blank ACS group. No APs will move.";
     else if (action==LinkWlan) details << "Link the existing profile "+profile+".";
-    else details << "Create "+profile+" for SSID "+ui->entry_essid->text().trimmed()
-                 << "Verify that this profile name is unused. An existing profile could be changed.";
+    else details << "Create WLAN "+profile+"."
+                 << "All new WLAN and AAA profiles will use this exact SSID.";
     if (groups.isEmpty()) details << "No group will broadcast this WLAN.";
     else if (groups.size()<=5) details << "" << groups.join("\n");
     else details << "" << QString("%1 groups selected. Open Details to review all groups.").arg(groups.size());
@@ -4915,9 +4969,15 @@ bool ACS_Wynn_Builder::confirmTowersDeployment(bool detach) {
     dialog.setText(details.join("\n"));
     if (groups.size()>5) dialog.setDetailedText(groups.join("\n"));
     auto *apply=dialog.addButton(detach?"Detach WLAN":"Deploy",QMessageBox::AcceptRole);
+    if (detach) {
+        auto *ownership=new QCheckBox("I confirm ACS owns this WLAN.",&dialog);
+        dialog.setCheckBox(ownership);
+        apply->setEnabled(false);
+        connect(ownership,&QCheckBox::toggled,apply,&QPushButton::setEnabled);
+    }
     dialog.setDefaultButton(QMessageBox::Cancel);
     dialog.exec();
-    return dialog.clickedButton()==apply;
+    return dialog.clickedButton()==apply && (!detach || dialog.checkBox()->isChecked());
 }
 
 QString ACS_Wynn_Builder::towersScript(bool detach) {
@@ -4926,7 +4986,7 @@ QString ACS_Wynn_Builder::towersScript(bool detach) {
     const QString ssid=ui->entry_essid->text().trimmed();
     const QString custom=towersGroupName();
     const QStringList groups=getSelectedGroups();
-    const QString profile=action==LinkWlan?towersExisting->text().trimmed():towersProfileName(ssid);
+    const QString profile=action==LinkWlan?towersExisting->text().trimmed():ssid;
     if (target.ip.isEmpty() || target.path!=towersConfigNode)
         return "! ERROR: Verify the Towers controller and configuration node.";
     if (custom.compare(kOfficeGroup,Qt::CaseInsensitive)==0)
@@ -4947,14 +5007,16 @@ QString ACS_Wynn_Builder::towersScript(bool detach) {
             chkArubaSplashPage->isChecked(),WynnTowers,groups,apData,profile);
     }
     if (groups.isEmpty()) return "! ERROR: Select existing groups or enter a custom ACS group.";
-    if (detach && (!profile.startsWith("ACS_") || profile.size()<=4))
-        return "! ERROR: Removal is limited to ACS virtual AP profiles.";
+    if (detach && (profile.toUtf8().size()>32 || profile.compare("default",Qt::CaseInsensitive)==0))
+        return "! ERROR: Enter the exact ACS-managed profile name (1-32 bytes). The default profile is protected.";
     QStringList lines;
     lines<<"! TARGET SITE: "+siteDisplayName(WynnTowers)<<"! TARGET CONTROLLER: "+target.ip
          <<"! CONFIG NODE: "+target.path;
     if (action==GroupOnly) lines<<"! Blank ACS group. No AP assignments or WLAN changes.";
-    else lines<<(detach?"! Detach only. Verify the existing group and ACS profile before applying.":
-                 "! Reference an existing virtual AP profile without redefining it.");
+    else if (detach)
+        lines<<"! Detach only. Confirm ACS owns this WLAN and verify all five profile names before applying."
+             <<"! Use the exact virtual AP name, including any prefix on older profiles.";
+    else lines<<"! Reference an existing virtual AP profile without redefining it.";
     lines<<nodeCommandForSite(WynnTowers,target.path)<<"configure terminal";
     for (const auto &g:groups) {
         lines<<"ap-group \""+g+"\"";
@@ -4989,11 +5051,10 @@ QString ACS_Wynn_Builder::buildPreviewList() {
         rows << previewField("Site",siteDisplayName(site)) << previewField("Controller",target.ip)
              << previewField("Action",towersAction->currentText());
         if (action==NewWlan)
-            rows << previewField("SSID",ui->entry_essid->text())
+            rows << previewField("SSID",ui->entry_essid->text().trimmed())
                  << previewField("Visibility",chkHideSsid->isChecked()?"Hidden":"Broadcast")
                  << previewField("Security",security) << previewField("VLAN",ui->entry_vlan->text())
-                 << previewField("User role",role)
-                 << previewField("Profile",towersProfileName(ui->entry_essid->text().trimmed()));
+                 << previewField("User role",role);
         else if (action==LinkWlan)
             rows << previewField("Profile",towersExisting->text().trimmed());
         rows << previewGroups(groups);
