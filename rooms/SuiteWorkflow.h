@@ -30,17 +30,20 @@ struct Snapshot {
 };
 
 inline const QString officeGroup=QStringLiteral("ACS_Office");
-enum class Action { Create, Add, Move, Restore, Remove, Delete, Link, OfficeAdd, Prepare, Choose };
+enum class Action { Create, Add, Move, Restore, Remove, Delete, Link, OfficeAdd, Prepare, Cleanup, Choose };
 struct Request {
     Action action = Action::Create;
     QString source, customer, ssid, vlan, role, security, key, profile;
     QStringList selected;
     bool hidden = false;
+    bool cleanupConfirmed = false;
 };
 
 struct Plan {
     QString error, group, original, profile, summary;
     QStringList operations;   // Non-executable, safe for review. Never include the key.
+    // Cleanup is expanded from the complete controller inventory, never a view filter.
+    QList<Request> steps;
     bool valid() const { return error.isEmpty() && !operations.isEmpty(); }
 };
 
@@ -72,6 +75,7 @@ Snapshot parse(const QString &database, const QString &config);
 Plan plan(const Snapshot &s, const Request &r);
 bool unchanged(const Snapshot &a, const Snapshot &b);
 QStringList commands(const Snapshot &s, const Request &r, const Plan &p);
+void eraseProfiles(Snapshot &s,const QString &profile);
 void simulate(Snapshot &s, const Request &r, const Plan &p);
 
 // Streaming projection of the effective configuration. Only named

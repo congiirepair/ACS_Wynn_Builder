@@ -1,4 +1,4 @@
-# Wynn Towers Room WiFi • 2.5.9-towers.6
+# Wynn Towers Room WiFi • 2.5.9-towers.7
 
 ## Read inventory
 
@@ -19,7 +19,15 @@ Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and
 
 Choose **Move selected APs** for hotel rooms or **Move one AP to a customer group** for the office. Check the APs and verify the destination. **Select all** includes eligible online APs from the selected group in the current results. Office moves are limited to one AP into an empty office-derived group.
 
-Open **Manage orders** to restore APs. Choose **Restore selected APs** and confirm the original group. After restoring, detach customer WLANs and remove the empty ACS group if needed. Detaching preserves WLAN profiles.
+To return individual APs, open **Manage orders**, choose the customer group, then **Restore selected APs**. **Detach customer WLAN** keeps all five profiles for reuse.
+
+## Close an order
+
+On any laptop with this update, refresh inventory, open **Manage orders**, select the customer group and choose **Restore APs and delete ACS group**. Clear any room search by opening the full order. Check the complete AP list, the return group from the group code and every customer WLAN against the order. A group code is an inference. Only proceed if you can independently confirm the original assignment and ACS ownership.
+
+The app checks Towers device coverage and configuration references before starting. After confirmation, it restores all assigned APs one at a time, verifies their return online, then detaches each exclusive customer WLAN and deletes its virtual AP, SSID, HT SSID, AAA and 802.1X profiles. The empty customer group is last. Already detached WLANs are outside the order. Original group settings and shared profiles are preserved. DigiValet and original groups are ineligible.
+
+A missing or unrecognized device, an offline member, shared references, mismatched settings or incomplete verification block cleanup. Changes are sequential. A stop can leave partial changes. Refresh and verify before deciding what remains.
 
 ## Operational limits
 

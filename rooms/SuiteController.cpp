@@ -1,5 +1,6 @@
 #include "SuiteWorkflow.h"
 #include "SuiteExecution.h"
+#include "SuiteAudit.h"
 #include <libssh/libssh.h>
 #include <QRegularExpression>
 #include <QElapsedTimer>
@@ -54,10 +55,12 @@ bool InventoryFilter::consume(const QByteArray &part) {
 
 ControllerReply::ControllerReply(const QString &command) {
     opening=command.isEmpty();
-    config=command=="show configuration effective";
+    config=command=="show configuration effective" || command.startsWith("show configuration committed ");
     database=command=="show ap database";
     if (opening) stage="Opening prompt";
     else if (database) stage="AP database";
+    else if (command=="show switches" || command=="show configuration node-hierarchy") stage="Verifying Towers devices";
+    else if (command.startsWith("show configuration committed ")) stage="Checking local profile references";
     else if (config) stage="Effective configuration";
     else if (command=="cd /mm") stage="Selecting /mm";
     else if (command=="cd /md/WYNN-ENCORE") stage="Selecting Wynn Towers";
@@ -129,7 +132,7 @@ struct Shell {
     bool fail(const QString &message) { error=message; return false; }
     bool interrupted() { return QThread::currentThread()->isInterruptionRequested(); }
 
-    bool command(const QString &line, QString *result=nullptr, const QString &node={}, bool localEdit=false) {
+    bool command(const QString &line, QString *result=nullptr, const QString &node={}, bool localEdit=false, CleanupAudit *audit=nullptr) {
         ControllerReply reply(line);
         if (progress) progress(reply.stage+"...");
         if (!error.isEmpty() || interrupted()) return fail("Stopped. Refresh the controller before continuing.");
@@ -148,8 +151,11 @@ struct Shell {
             const auto elapsed=timer.elapsed();
             if (n==SSH_ERROR || (n<=0 && ssh_channel_is_eof(ch)))
                 return fail(reply.status(elapsed)+". SSH session closed.");
+            if (n>0 && audit && !audit->consume(QByteArray(buf,n)))
+                return fail("Unexpected reference or unreadable configuration. Cleanup blocked.");
             if (n>0 && !reply.append(QByteArray(buf,n),elapsed)) return fail(reply.error);
             if (reply.complete(node,localEdit,elapsed)) {
+                if (audit && !audit->complete()) return fail("Could not verify local ownership or device identity. Cleanup blocked.");
                 if (result) *result=reply.config?reply.filter.filtered:QString::fromUtf8(reply.output).replace('\r','\n');
                 return true;
             }
@@ -192,6 +198,27 @@ struct Shell {
             return fail("Cannot open controller terminal.");
         if (ssh_channel_request_shell(ch)!=SSH_OK) return fail("Cannot open controller shell.");
         return command({});
+    }
+
+    bool exclusive(const Session &login,const QString &group,const QSet<QString> &profiles) {
+        const auto node=login.node.section('/',-1);
+        auto devices=[&]() {
+            QString hierarchy,switches;
+            if (!command("show configuration node-hierarchy",&hierarchy,node) ||
+                !command("show switches",&switches,node)) return QMap<QString,QString>{};
+            return towersDevices(hierarchy,switches);
+        };
+        const auto paths=devices();
+        if (paths.isEmpty()) return fail("Cannot account for every Towers device. Cleanup blocked.");
+        for (auto it=paths.cbegin();it!=paths.cend();++it) {
+            CleanupAudit child(group,profiles,it.key());
+            if (!command("show configuration committed "+it.value(),nullptr,node,false,&child)) return false;
+        }
+        CleanupAudit local(group,profiles),effective(group,profiles);
+        if (!command("show configuration committed "+login.node,nullptr,node,false,&local) ||
+            !command("show configuration effective",nullptr,node,false,&effective)) return false;
+        if (devices()!=paths) return fail("Towers device inventory changed. Cleanup blocked.");
+        return true;
     }
 
     bool pagingDisabled=false;

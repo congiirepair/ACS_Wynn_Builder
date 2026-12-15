@@ -245,7 +245,7 @@ Plan plan(const Snapshot &s,const Request &r) {
     const auto target=s.groups.value(p.group);
     if (base.wlans.isEmpty() && !office) return fail("No source WLANs found.");
     if (!direct && (r.action==Action::Create || r.action==Action::Move ||
-                    r.action==Action::Restore || r.action==Action::Delete)) {
+                    r.action==Action::Restore || r.action==Action::Delete || r.action==Action::Cleanup)) {
         for (const auto &w:base.wlans)
             if (w.trimmed().isEmpty() || w.contains(QRegularExpression(R"(["\\\x00-\x1f\x7f])")))
                 return fail("The source includes an unsupported virtual AP name. Review with HN.");
@@ -360,6 +360,44 @@ Plan plan(const Snapshot &s,const Request &r) {
         p.summary="Detach "+s.ssids.value(r.profile)+" from "+p.group;
         p.operations<<"Keep all five profiles on the controller."<<"Keep hotel services and the AP group.";
         break;
+    case Action::Cleanup: {
+        if (!managed || !r.selected.isEmpty() || target.settings!=base.settings)
+            return fail("Choose the complete ACS group and verify its source settings.");
+        // Preflight the entire order before rebooting the first AP. The same
+        // individual actions are checked again against live inventory at each step.
+        auto next=s;
+        auto append=[&](Action action,const QString &profile=QString()) {
+            Request step;
+            step.action=action;
+            step.source=p.group;
+            step.customer=r.customer;
+            step.profile=profile;
+            if (action==Action::Restore) step.selected=members;
+            const auto part=plan(next,step);
+            if (!part.valid()) { p.error=part.error; return false; }
+            p.steps.append(step);
+            simulate(next,step,part);
+            return true;
+        };
+        p.summary="Clean up "+p.group;
+        p.operations<<"Group\t"+p.group<<"Return to\t"+sources().value(p.original)+"   "+p.original<<"";
+        if (occupied) {
+            if (!append(Action::Restore)) return p;
+            p.operations<<"Each listed AP reboots and temporarily loses service."<<members;
+        } else {
+            p.operations<<"No APs assigned. No reboots.";
+        }
+        auto customerWlans=extra.values();
+        customerWlans.sort();
+        if (!customerWlans.isEmpty()) {
+            p.operations<<""<<"Delete customer WLANs and all five profiles per WLAN"<<customerWlans;
+            for (const auto &w:customerWlans)
+                if (!append(Action::Remove,w)) return p;
+        }
+        if (!append(Action::Delete)) return p;
+        p.operations<<""<<"Delete empty group   "+p.group;
+        return p;
+    }
     case Action::Delete:
         if (!managed || occupied || !extra.isEmpty() || target.settings!=base.settings)
             return fail("Restore all APs and remove customer WLANs first. Check for other settings.");
@@ -371,7 +409,7 @@ Plan plan(const Snapshot &s,const Request &r) {
 }
 
 QStringList commands(const Snapshot &s,const Request &r,const Plan &p) {
-    if (!p.valid()) return {};
+    if (!p.valid() || r.action==Action::Cleanup) return {};
     QStringList lines;
     if (r.action==Action::Move || r.action==Action::Restore) {
         for (const auto &name:r.selected)
@@ -417,6 +455,12 @@ QStringList commands(const Snapshot &s,const Request &r,const Plan &p) {
     return lines;
 }
 
+void eraseProfiles(Snapshot &s,const QString &profile) {
+    s.definitions.remove(profile);
+    s.links.remove(profile);
+    s.ssids.remove(profile);
+}
+
 void simulate(Snapshot &s,const Request &r,const Plan &p) {
     if (!p.valid()) return;
     switch (r.action) {
@@ -441,6 +485,13 @@ void simulate(Snapshot &s,const Request &r,const Plan &p) {
         break;
     case Action::Remove:
         s.groups[p.group].wlans.remove(p.profile);
+        break;
+    case Action::Cleanup:
+        for (const auto &step:p.steps) {
+            const auto part=plan(s,step);
+            simulate(s,step,part);
+            if (step.action==Action::Remove) eraseProfiles(s,step.profile);
+        }
         break;
     case Action::Delete:
         s.groups.remove(p.group); break;

@@ -8,7 +8,7 @@ LIBS += "$$PWD/third_party/libssh/lib/ssh.lib" windowsapp.lib
 contains(CONFIG, room_testing) {
     DEFINES += ACS_ROOM_TESTING
     SOURCES += rooms/SuiteWorkflow.cpp rooms/SuitePanel.cpp rooms/SuiteController.cpp
-    HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h
+    HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h rooms/SuiteAudit.h
 }
 SOURCES += StarfieldBackground.cpp OrderImport.cpp OrderOcr.cpp
 HEADERS += PasswordField.h ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h

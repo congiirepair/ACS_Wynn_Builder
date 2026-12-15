@@ -506,7 +506,7 @@ void RoomPanel::options() {
             }
             operation->addItem("Link unassigned WLAN",int(Action::Link));
             if (!direct) operation->addItem("Detach customer WLAN",int(Action::Remove));
-            if (managed) operation->addItem("Delete empty ACS group",int(Action::Delete));
+            if (managed) operation->addItem("Restore APs and delete ACS group",int(Action::Cleanup));
         }
     }
     if (!operation->count()) operation->addItem("Choose an AP group first",int(Action::Choose));
@@ -524,6 +524,7 @@ void RoomPanel::describe() {
     const bool officeMove=r.source==officeGroup && r.action==Action::Move;
     const bool officeAdd=r.action==Action::OfficeAdd;
     const bool prepare=r.action==Action::Prepare;
+    const bool cleanup=r.action==Action::Cleanup;
     const bool code=!officeAdd && !officeMove && !r.source.isEmpty() && original(r.source).isEmpty() && !direct;
     codeLabel->setVisible(code); customer->setVisible(code);
     officeDest->setVisible(officeMove); locationLabel->setVisible(officeMove);
@@ -591,7 +592,7 @@ void RoomPanel::describe() {
     }
     target->setVisible(!r.source.isEmpty() && !officeMove && !dest.isEmpty());
     target->setText(officeAdd?"All APs in ACS_Office":direct?"Direct WLAN   "+dest:
-        r.action==Action::Restore?"Restore to   "+original(r.source):"Destination   "+dest);
+        (r.action==Action::Restore || cleanup)?"Return to   "+sources().value(original(r.source))+"   "+original(r.source):"Destination   "+dest);
     QStringList wlans;
     auto active=state.groups.value(r.source);
     for (auto w:active.wlans) {
@@ -600,7 +601,7 @@ void RoomPanel::describe() {
     }
     wlans.sort();
     // Only repeat a WLAN list if the current and original groups differ.
-    inventory->setVisible(!original(r.source).isEmpty());
+    inventory->setVisible(!cleanup && !original(r.source).isEmpty());
     inventory->setText(wlans.isEmpty()?"No WLANs in this group.":
         QString("%1 WLANs    %2").arg(wlans.size()).arg(wlans.mid(0,5).join(", "))+(wlans.size()>5?" ...":""));
     inventory->setToolTip(wlans.join("\n"));
@@ -614,14 +615,31 @@ void RoomPanel::describe() {
     auto names = [&](const QStringList& items) {
         for (const auto& item : items) reviewLines << item.toHtmlEscaped();
     };
-    if (!focusBase.isEmpty() && focusBase!=base) {
+    if (cleanup) {
+        QStringList members;
+        for (const auto &ap:std::as_const(state.aps)) if (ap.group==r.source) members<<ap.name;
+        heading(members.isEmpty()?"No APs to restore":members.size()==1?"Restore and reboot 1 AP":
+            QString("Restore and reboot all %1 APs").arg(members.size()));
+        names(members);
+        auto customerWlans=(active.wlans-state.groups.value(base).wlans).values();
+        customerWlans.sort();
+        if (!customerWlans.isEmpty()) {
+            reviewLines<<"";
+            heading("Delete WLANs and their five profiles");
+            names(customerWlans);
+        }
+        reviewLines<<"";
+        heading("Delete empty group");
+        names({r.source});
+    }
+    if (!cleanup && !focusBase.isEmpty() && focusBase!=base) {
         QStringList focusedWlans=state.groups.value(focusBase).wlans.values(); focusedWlans.sort();
         heading("Focused AP   ·   "+focused->text(1));
         heading("Source WLANs   ·   "+focusBase);
         names(focusedWlans);
         reviewLines<<"";
     }
-    if (!r.source.isEmpty()) {
+    if (!cleanup && !r.source.isEmpty()) {
         if (r.action==Action::Move || r.action==Action::Restore) {
             reviewLines<<"Current group &nbsp; "+r.source.toHtmlEscaped();
             if (n==1) heading("One AP will reboot and temporarily lose service.");
@@ -654,7 +672,7 @@ void RoomPanel::describe() {
     form->setEnabled(available || r.source.isEmpty());
     const auto verb=QMap<Action,QString>{{Action::Prepare,"group + WLAN"},{Action::OfficeAdd,"office WLAN"},
         {Action::Create,"group creation"},{Action::Add,"new WLAN"},
-        {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Delete,"group deletion"},
+        {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Cleanup,"cleanup"},
         {Action::Move,"AP move"},{Action::Restore,"AP restore"}}.value(r.action);
     review->setText(!server.canDeploy()?"Preview only":
         r.source.isEmpty()?"Review changes":QString("Review ")+verb);
@@ -668,7 +686,11 @@ void RoomPanel::describe() {
     }
     else if (officeMove && !n) setMessage("One online AP can move to an empty group.");
     else if (r.action==Action::Restore) setMessage("Verify the original group against the order.");
-    else if (r.action==Action::Delete) setMessage("Only empty ACS groups can be removed.");
+    else if (cleanup && !roomSearch.isEmpty()) {
+        review->setEnabled(false);
+        setMessage("Open the full group in Manage orders to review every AP.");
+    }
+    else if (cleanup) setMessage({});
     else if (r.action==Action::Remove) setMessage("Detaches the WLAN without deleting its profiles.");
     else if (r.action==Action::Link) setMessage("Unassigned WLANs with five matching profiles only.");
     else setMessage({});
@@ -676,17 +698,19 @@ void RoomPanel::describe() {
 
 void RoomPanel::preview() {
     auto r=request();
+    if (r.action==Action::Cleanup && !roomSearch.isEmpty()) return;
     auto p=plan(state,r);
     if (!p.valid()) { setMessage(p.error,true); return; }
     const bool moving=r.action==Action::Move || r.action==Action::Restore;
+    const bool cleanup=r.action==Action::Cleanup;
     const bool canApply=server.canDeploy();
     QDialog dialog(this); dialog.setWindowTitle("Review order"); dialog.resize(540,440);
     auto *layout=new QVBoxLayout(&dialog);
     layout->addWidget(label(p.summary,"panelTitle"));
     auto *steps=new QPlainTextEdit;
     steps->setReadOnly(true);
-    if (moving) {
-        steps->setTabStopDistance(56);
+    if (moving || cleanup) {
+        steps->setTabStopDistance(cleanup?86:56);
         QTextCursor cursor(steps->document());
         for (int i=0; i<p.operations.size(); ++i) {
             if (i) cursor.insertBlock();
@@ -694,7 +718,7 @@ void RoomPanel::preview() {
             const auto& line=p.operations.at(i);
             if (i<2 || p.operations.at(i-1).trimmed().isEmpty())
                 format.setFontWeight(QFont::Bold);
-            if (line=="Each checked AP reboots and temporarily loses service.")
+            if (line=="Each checked AP reboots and temporarily loses service." || line=="Each listed AP reboots and temporarily loses service.")
                 format.setForeground(QColor("#f3cd86"));
             cursor.insertText(line,format);
         }
@@ -706,18 +730,25 @@ void RoomPanel::preview() {
     hint->setWordWrap(true); layout->addWidget(hint);
     auto *box=new QDialogButtonBox(QDialogButtonBox::Cancel);
     if (canApply) {
-        auto *apply=box->addButton(r.action==Action::Restore?"Restore and reboot":moving?"Move and reboot":
+        auto *apply=box->addButton(cleanup?"Confirm cleanup":r.action==Action::Restore?"Restore and reboot":moving?"Move and reboot":
             r.action==Action::Prepare?"Create group + WLAN":r.action==Action::OfficeAdd?"Add to ACS_Office":"Apply to Towers",
             QDialogButtonBox::AcceptRole);
         apply->setObjectName("confirmOrder");
-        auto *confirm=new QCheckBox(r.action==Action::OfficeAdd?"I want this WLAN on every AP in ACS_Office.":
+        auto *confirm=new QCheckBox(cleanup?"I verified the return group, all APs and the reboot impact.":r.action==Action::OfficeAdd?"I want this WLAN on every AP in ACS_Office.":
             r.action==Action::Prepare?"I verified the new group, copied WLANs and customer WLAN.":moving?"I verified each AP, its original group and the reboot impact.":
             r.action==Action::Remove || r.action==Action::Link?"I verified ACS owns this WLAN and the selected destination.":
             "I verified the order, group and listed changes.");
         confirm->setObjectName("verifyOrder");
         layout->addWidget(confirm);
         apply->setEnabled(false);
-        connect(confirm,&QCheckBox::toggled,apply,&QPushButton::setEnabled);
+        if (cleanup) {
+            auto* owner=new QCheckBox("I confirm ACS owns this group and all WLANs marked for deletion.");
+            owner->setObjectName("confirmOwnership");
+            layout->addWidget(owner);
+            auto validate=[=]{apply->setEnabled(confirm->isChecked() && owner->isChecked());};
+            connect(confirm,&QCheckBox::toggled,apply,validate);
+            connect(owner,&QCheckBox::toggled,apply,validate);
+        } else connect(confirm,&QCheckBox::toggled,apply,&QPushButton::setEnabled);
     }
     layout->addWidget(box);
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
@@ -726,17 +757,24 @@ void RoomPanel::preview() {
     if (dialog.exec()!=QDialog::Accepted || !canApply) return;
     auto *confirmation=dialog.findChild<QCheckBox*>("verifyOrder");
     if (!confirmation || !confirmation->isChecked()) return;
+    if (cleanup) {
+        auto *owner=dialog.findChild<QCheckBox*>("confirmOwnership");
+        if (!owner || !owner->isChecked()) return;
+        r.cleanupConfirmed=true;
+    }
     run(true,r);
 }
 
 void RoomPanel::afterChange(const Request &r,const Plan &p) {
     if (r.action==Action::Move) for (const auto &name:r.selected) observed[name]=p.original;
     if (r.action==Action::Restore) for (const auto &name:r.selected) observed.remove(name);
+    if (r.action==Action::Cleanup)
+        for (const auto &step:p.steps) for (const auto &name:step.selected) observed.remove(name);
     if (r.action==Action::Add || r.action==Action::OfficeAdd || r.action==Action::Prepare) {
         key->clear(); ssid->clear(); vlan->clear(); hidden->setChecked(false);
         security->setCurrentIndex(0); speed->setCurrentIndex(2);
     }
-    populate(r.action==Action::Move?p.group:(r.action==Action::Delete||r.action==Action::Restore?p.original:r.source));
+    populate(r.action==Action::Move?p.group:(r.action==Action::Cleanup||r.action==Action::Restore?p.original:r.source));
     if ((r.action==Action::Add || r.action==Action::Link || r.action==Action::Prepare)
         && !digi(r.source) && original(r.source).isEmpty()) {
         if (r.source==officeGroup) officeDest->setCurrentIndex(officeDest->findData(r.customer));
@@ -812,7 +850,8 @@ void RoomPanel::run(bool write,Request r) {
     configurePasswordField(password,PasswordKind::Controller);
     layout->addRow("User",user); layout->addRow("Password",password);
     auto *box=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
-    box->button(QDialogButtonBox::Ok)->setText(write?"Deploy to Towers":"Read inventory");
+    box->button(QDialogButtonBox::Ok)->setText(!write?"Read inventory":
+        r.action==Action::Cleanup?"Delete ACS group":"Deploy to Towers");
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
     layout->addRow(box);
     connect(box,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -856,7 +895,8 @@ void RoomPanel::startOperation(const Session &login,bool write,Request r) {
         if (!result->ok) signInError(result->message,write);
         else if (!write) focusSearch();
         if (write && !result->ok) QMessageBox::warning(this,"Towers change stopped",result->message);
-        if (write && result->ok) setMessage("Change verified. "+message->text());
+        if (write && result->ok) setMessage(r.action==Action::Cleanup?
+            "Cleanup verified. Removed "+change.group+".":"Change verified. "+message->text());
         else if (!result->ok) setMessage(result->message,true);
     });
     task->start();

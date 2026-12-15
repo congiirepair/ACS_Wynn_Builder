@@ -4,6 +4,7 @@
 #include "ACS_Wynn_Builder.cpp"
 #include <QtWidgets>
 #include "rooms/SuiteExecution.h"
+#include "rooms/SuiteAudit.h"
 using namespace Rooms;
 static int checks;
 #define CHECK(x) do {++checks; if (!(x)) {fprintf(stderr,"FAIL %d %s\n",__LINE__,#x);return 1;}} while(false)
@@ -90,6 +91,8 @@ struct MockShell {
     QStringList writes;
     QString error="Command rejected";
     int failAt=0;
+    int audits=0, blockAudit=0;
+    bool exclusive(const Session &,const QString &,const QSet<QString> &) { return ++audits!=blockAudit; }
     Snapshot read(const Session &) { return reads.isEmpty()?Snapshot{}:reads.takeFirst(); }
     Snapshot poll(const Session &session,const Snapshot &) { return read(session); }
     bool command(QString cmd,QString*,QString,bool=false) {
@@ -264,6 +267,117 @@ int main(int argc,char** argv) {
     MockShell reassigned{{before,s,s,both}};
     CHECK(!runVerified(reassigned,{},before,batch,quiet).ok && reassigned.writes.filter("ap-regroup").size()==1);
     CHECK(s.aps["LAB-RM0601A"].group==r.source && s.aps["LAB-RM0601B"].group==create.group);
+    {
+        // No deployment history or AP selections on the second laptop.
+        auto secondPC=parse(inventory(both),fixture(both));
+        Request finish;
+        finish.source=create.group; finish.action=Action::Cleanup; finish.customer="Summit";
+        auto cleanup=plan(secondPC,finish);
+        CHECK(cleanup.valid() && cleanup.steps.size()==4 && cleanup.steps.first().selected.size()==2);
+        CHECK(cleanup.original==sources().key("WC") && cleanup.operations.join(" ").contains("WC"));
+        CHECK(commands(secondPC,finish,cleanup).isEmpty());
+        MockShell unconfirmed;
+        CHECK(!runVerified(unconfirmed,live,secondPC,finish,quiet).ok && unconfirmed.writes.isEmpty());
+        finish.cleanupConfirmed=true;
+        auto reviewed=secondPC;
+        auto next=secondPC;
+        MockShell complete;
+        QStringList removed;
+        for (const auto &part:cleanup.steps) {
+            if (part.action==Action::Restore) {
+                complete.reads<<next;
+                for (const auto &ap:part.selected) {
+                    complete.reads<<next;
+                    next.aps[ap].group=cleanup.original;
+                    complete.reads<<next<<next<<next;
+                }
+            } else {
+                complete.reads<<next<<next;
+                auto change=plan(next,part);
+                CHECK(change.valid());
+                simulate(next,part,change);
+                if (part.action==Action::Remove) {
+                    removed<<part.profile;
+                    eraseProfiles(next,part.profile);
+                }
+                complete.reads<<next;
+            }
+        }
+        CHECK(unchanged(next,sample()));
+        CHECK(removed.size()==2);
+        auto blocked=complete; blocked.blockAudit=1;
+        CHECK(!runVerified(blocked,live,reviewed,finish,quiet).ok && blocked.writes.isEmpty());
+        auto newReference=complete; newReference.blockAudit=2;
+        CHECK(!runVerified(newReference,live,reviewed,finish,quiet).ok);
+        CHECK(newReference.writes.filter("ap-regroup").size()==2 && !newReference.writes.contains("configure terminal"));
+        auto firstOffline=complete; firstOffline.reads[1].aps["LAB-RM0601B"].up=false;
+        CHECK(!runVerified(firstOffline,live,reviewed,finish,quiet).ok && firstOffline.writes.isEmpty());
+        auto badReturn=complete; badReturn.reads[4].aps["LAB-RM0601A"].up=false;
+        CHECK(!runVerified(badReturn,live,reviewed,finish,quiet).ok && !badReturn.writes.contains("configure terminal"));
+        auto failedPurge=complete; failedPurge.reads[11]=failedPurge.reads[10];
+        CHECK(!runVerified(failedPurge,live,reviewed,finish,quiet).ok && failedPurge.writes.filter("no ap-group").isEmpty());
+        auto done=runVerified(complete,live,reviewed,finish,quiet);
+        CHECK(done.ok && unchanged(done.inventory,sample()) && complete.reads.isEmpty());
+        CHECK(complete.writes.filter("ap-regroup").size()==2 && complete.audits==4);
+        for (const auto &wlan:removed) {
+            for (const auto &kind:{"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile","aaa profile","aaa authentication dot1x"})
+                CHECK(complete.writes.count(QString("no ")+kind+" \""+wlan+"\"")==1);
+        }
+        CHECK(complete.writes.filter("Hotel-").isEmpty());
+        CHECK(complete.writes.at(complete.writes.size()-3)=="no ap-group \""+create.group+"\"");
+        auto neverMoved=parse(inventory(before),fixture(before));
+        CHECK(plan(neverMoved,finish).steps.size()==3 && plan(neverMoved,finish).steps.first().action==Action::Remove);
+        MockShell noAPs;
+        auto after=neverMoved;
+        for (const auto &step:plan(neverMoved,finish).steps) {
+            noAPs.reads<<after<<after;
+            auto part=plan(after,step);
+            simulate(after,step,part);
+            if (step.action==Action::Remove) eraseProfiles(after,step.profile);
+            noAPs.reads<<after;
+        }
+        CHECK(runVerified(noAPs,live,neverMoved,finish,quiet).ok);
+        CHECK(noAPs.writes.filter("ap-regroup").isEmpty() && unchanged(after,sample()));
+        auto wrong=reviewed;
+        wrong.aps["LAB-RM0601B"].up=false;
+        CHECK(!plan(wrong,finish).valid());
+        wrong=reviewed;
+        wrong.groups[officeGroup].wlans.insert(add.profile);
+        CHECK(!plan(wrong,finish).valid());
+        wrong=reviewed; wrong.outsideReferences.insert(add.profile);
+        CHECK(!plan(wrong,finish).valid());
+        wrong=reviewed; wrong.definitions[add.profile].remove("aaa profile");
+        CHECK(!plan(wrong,finish).valid());
+        wrong=reviewed; wrong.groups[create.group].settings<<"unknown-setting";
+        CHECK(!plan(wrong,finish).valid());
+        for (const auto &site:sources().keys()) {
+            auto originalRequest=finish; originalRequest.source=site;
+            CHECK(!plan(reviewed,originalRequest).valid());
+        }
+        auto villa=finish; villa.source="DigiValet-Villa-RM-60601";
+        CHECK(!plan(reviewed,villa).valid());
+        const auto text=fixture(reviewed).toUtf8()+"\n";
+        const QSet<QString> owned{add.profile,second.profile};
+        CleanupAudit good(create.group,owned);
+        for (int i=0;i<text.size();i+=11) CHECK(good.consume(text.mid(i,11)));
+        CHECK(good.complete());
+        CleanupAudit sharedRef(create.group,owned);
+        CHECK(sharedRef.consume(text) && !sharedRef.consume("  unknown-reference \""+add.profile.toUtf8()+"\"\n"));
+        CleanupAudit missingProfile(create.group,owned);
+        CHECK(missingProfile.consume("ap-group \""+create.group.toUtf8()+"\"\n") && !missingProfile.complete());
+        CleanupAudit child(create.group,owned,"md1");
+        CHECK(child.consume("hostname \"MD1\"\n!\n") && child.complete());
+        CHECK(!child.consume("  virtual-ap \""+second.profile.toUtf8()+"\"\n"));
+        CleanupAudit unreadable(create.group,owned,"md1");
+        CHECK(!unreadable.complete() && !unreadable.consume("% permission denied\n"));
+        const QString tree="/md/WYNN-ENCORE Group\n/md/WYNN-ENCORE/ab:01:02:03:04:05 Device MD1\n";
+        const QString devices="192.0.2.1 None Master Bldg conductor Model 8 up\n192.0.2.2 None MD1 Bldg MD Model 8 up\nTotal Switches:2\n";
+        CHECK(towersDevices(tree,devices).size()==1);
+        CHECK(towersDevices(tree,{}).isEmpty() && towersDevices({},devices).isEmpty());
+        CHECK(towersDevices(tree+"/md/WYNN-ENCORE/other Group\n",devices).isEmpty());
+        CHECK(towersDevices(tree,QString(devices).replace("MD1","MD2")).isEmpty());
+        CHECK(towersDevices(tree,QString(devices).replace("up","down")).isEmpty());
+    }
     // The second operator sees only controller output, without an order history.
     s=parse(inventory(s),fixture(s));
     CHECK(ownerOf(s,create.group,add.profile)==r.customer);
@@ -504,7 +618,11 @@ int main(int argc,char** argv) {
                 auto* box=dialog->findChild<QDialogButtonBox*>();
                 if (!box || !box->button(QDialogButtonBox::Cancel)->isDefault()) { dialog->reject(); return; }
                 b->setChecked(true);
-                dialog->grab().save("confirm.png");
+                if (auto *owner=dialog->findChild<QCheckBox*>("confirmOwnership")) {
+                    if (button->isEnabled()) { dialog->reject();return; }
+                    owner->setChecked(true);
+                    dialog->grab().save("cleanup.png");
+                } else dialog->grab().save("confirm.png");
             }
             opened=button && button->isEnabled();
             if (accept && opened) button->click(); else dialog->reject();
@@ -553,6 +671,8 @@ int main(int argc,char** argv) {
     });
     w.findChild<QPushButton*>("manageOrders")->click();
     CHECK(listed);
+    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    CHECK(!review->isEnabled()); // The result is filtered by a room search.
     op->setCurrentIndex(op->findData(int(Action::Restore)));
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     table->topLevelItem(1)->setCheckState(0,Qt::Checked);
@@ -567,7 +687,7 @@ int main(int argc,char** argv) {
     CHECK(profiles && profiles->count()==2);
     profiles->setCurrentIndex(1);
     CHECK(apply(true));
-    op->setCurrentIndex(op->findData(int(Action::Delete)));
+    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
     CHECK(apply(true) && groups->findData("ACS_Summit_WC")==-1);
     auto *officeButton=w.findChild<QPushButton*>("officeButton");
     CHECK(officeButton && officeButton->isEnabled()); officeButton->click();
@@ -596,6 +716,17 @@ int main(int argc,char** argv) {
     op->setCurrentIndex(op->findData(int(Action::Restore)));
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     CHECK(apply(true) && groups->currentData().toString()==officeGroup);
+    op->setCurrentIndex(op->findData(int(Action::Move)));
+    auto *officeDest=w.findChild<QComboBox*>("officeDestination");
+    officeDest->setCurrentIndex(officeDest->findData("Summit"));
+    table->topLevelItem(1)->setCheckState(0,Qt::Checked);
+    CHECK(apply(true));
+    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    snap("cleanupPanel");
+    CHECK(apply(false) && groups->findData("ACS_Summit_OF")>=0);
+    CHECK(table->topLevelItemCount()==1 && table->topLevelItem(0)->text(2)=="ACS_Summit_OF");
+    CHECK(apply(true) && groups->currentData().toString()==officeGroup && groups->findData("ACS_Summit_OF")==-1);
+    CHECK(table->topLevelItemCount()==3);
     room->reject();
     site->setCurrentIndex(WynnEncore);
     CHECK(!button->isVisible());
