@@ -519,7 +519,7 @@ private:
 
     QPushButton* btnUpdateApp = nullptr;
 #ifdef ACS_ROOM_TESTING
-    const QString CURRENT_VERSION = "2.5.9-towers.8";
+    const QString CURRENT_VERSION = "2.5.9-towers.9";
 #else
     const QString CURRENT_VERSION = "2.5.8";
 #endif

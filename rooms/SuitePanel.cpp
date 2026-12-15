@@ -151,10 +151,6 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     query->setMaxLength(1024);
     auto *lookup=new QPushButton("Find rooms");
     find->addWidget(query,1); find->addWidget(lookup);
-    officeButton=new QPushButton("ACS Office");
-    officeButton->setObjectName("officeButton");
-    officeButton->setToolTip("Show all APs in ACS_Office, including those without room numbers");
-    find->addWidget(officeButton);
     left->addLayout(find);
     matches=label("","secondary"); matches->setWordWrap(true);
     left->addWidget(matches);
@@ -277,11 +273,6 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     panel->setMinimumWidth(380);
     columns->addWidget(panel,2);
 
-    connect(officeButton,&QPushButton::clicked,this,[this]{
-        query->clear(); roomSearch={};
-        group->setCurrentIndex(group->findData(officeGroup));
-        operation->setCurrentIndex(operation->findData(int(Action::OfficeAdd)));
-    });
     connect(useOrder,&QCheckBox::toggled,this,[this]{ key->clear(); ssid->clear(); vlan->clear(); describe(); });
     connect(linkExisting,&QCheckBox::toggled,this,[this]{ key->clear(); ssid->clear(); vlan->clear(); describe(); });
     connect(detachName,&QLineEdit::textChanged,this,[this]{describe();});
@@ -294,6 +285,15 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         if (roomSearch.isEmpty() && group->currentIndex()>0) {
             QSignalBlocker guard(query); query->clear();
         }
+        display();
+    });
+    // Explicitly choosing the office includes APs with no room number.
+    // Automatic group selection during a search must keep the filter intact.
+    connect(group,&QComboBox::activated,this,[this](int index){
+        if (group->itemData(index)!=officeGroup || roomSearch.isEmpty()) return;
+        QSignalBlocker guard(query);
+        query->clear();
+        roomSearch={};
         display();
     });
     connect(customer,&QLineEdit::textChanged,this,[this]{
@@ -419,7 +419,6 @@ void RoomPanel::populate(QString preferred) {
         else if (sources().contains(i.key())) base<<i.key();
         else if (!original(i.key()).isEmpty()) managed<<i.key();
     }
-    officeButton->setEnabled(state.ready() && state.groups.contains(officeGroup));
     for (auto g:managed+base+direct) group->addItem(g,g);
     group->setCurrentIndex(qMax(0,group->findData(preferred)));
     display();

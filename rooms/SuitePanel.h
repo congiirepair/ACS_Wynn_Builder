@@ -33,7 +33,7 @@ private:
     QTreeWidget *table;
     QLineEdit *loginUser,*loginPassword;
     QLineEdit *query,*customer,*ssid,*key,*vlan;
-    QPushButton *read,*refreshButton,*orders,*review,*selectAll,*officeButton;
+    QPushButton *read,*refreshButton,*orders,*review,*selectAll;
     QMap<QString,QString> observed;
     QLabel *emptyTitle,*emptyDetails;
     QLabel *assignment,*codeLabel;

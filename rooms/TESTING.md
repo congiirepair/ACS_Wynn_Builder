@@ -1,4 +1,4 @@
-# Wynn Towers Room WiFi • 2.5.9-towers.8
+# Wynn Towers Room WiFi • 2.5.9-towers.9
 
 ## Read inventory
 
@@ -6,7 +6,7 @@ Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and
 
 ## Create a group, add a customer WLAN and move APs
 
-1. Search for rooms or select **ACS Office**. A single number matches any part of a room number or AP name. Lists and ranges match exact rooms. Choose one source group.
+1. Search for rooms or select **ACS_Office** in the **AP group** dropdown. Selecting ACS_Office clears the room filter and shows all office APs. A single number matches any part of a room number or AP name. Lists and ranges match exact rooms. Choose one source group.
 2. Choose **Create group + Customer WLAN + Move AP**. Enter the customer name, SSID, VLAN, security and role. Check each AP to move. Office moves are limited to one eligible AP. **Select all** in room search selects eligible online APs from the chosen group in the results.
 3. Review the new group, source WLANs, customer WLAN, selected AP names and reboot impact. Confirm and sign in once. The app creates the group and WLAN, links the original WLANs and supported named profiles, verifies the inventory, then moves the checked APs one at a time. Each move interrupts service. The original group retains its WLANs.
 4. If a group already exists, independently verify the customer, source, destination and WLANs. Choose **Use existing group and WLANs** to move checked APs without creating a group or WLAN. This can also finish a partially applied order after a fresh inventory read.

@@ -616,7 +616,7 @@ int main(int argc,char** argv) {
     auto *groups=w.findChild<QComboBox*>("roomGroup");
     auto *read=w.findChild<QPushButton*>("readInventory");
     CHECK(read && read->isVisible() && table && table->topLevelItemCount()==0);
-    CHECK(!review->isEnabled() && !w.findChild<QPushButton*>("officeButton")->isEnabled());
+    CHECK(!review->isEnabled() && !w.findChild<QPushButton*>("officeButton"));
     CHECK(!room->windowTitle().contains("Testing"));
     auto *user=w.findChild<QLineEdit*>("signInUsername");
     auto *password=w.findChild<QLineEdit*>("signInPassword");
@@ -763,8 +763,16 @@ int main(int argc,char** argv) {
     CHECK(!review->isEnabled() && !closeChoice->isChecked());
     closeChoice->click();
     CHECK(apply(true) && groups->findData("ACS_Summit_WC")==-1);
-    auto *officeButton=w.findChild<QPushButton*>("officeButton");
-    CHECK(officeButton && officeButton->isEnabled()); officeButton->click();
+    CHECK(!w.findChild<QPushButton*>("officeButton"));
+    const int officeIndex=groups->findText("ACS_Office",Qt::MatchExactly);
+    CHECK(officeIndex>0 && groups->itemData(officeIndex)==officeGroup);
+    find("601-603");
+    CHECK(query->text()=="601-603" && groups->currentData().toString()==sources().key("WC"));
+    groups->setCurrentIndex(officeIndex);
+    groups->activated(officeIndex);
+    CHECK(query->text().isEmpty());
+    for (int i=0;i<table->topLevelItemCount();++i)
+        CHECK(table->topLevelItem(i)->text(2)==officeGroup && table->topLevelItem(i)->checkState(0)!=Qt::Checked);
     CHECK(groups->currentData().toString()==officeGroup && table->topLevelItemCount()==3);
     CHECK(op->currentData().toInt()==int(Action::OfficeAdd) && !cust->isVisible());
     auto enter=[&](QString ssid) {
