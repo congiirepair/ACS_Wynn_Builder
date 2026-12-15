@@ -13,76 +13,6 @@
     <property name="windowTitle">
       <string>ACS Wifi Tool</string>
     </property>
-    <property name="styleSheet">
-      <string notr="true">
-        /* ========================================================
-        ENTERPRISE MULTI-THEME BASE (REFINED VISIBILITY)
-        ======================================================== */
-
-        QMainWindow, QWidget#centralWidget { background-color: #0B0C0E; border: 1px solid #2D2D2D; }
-
-        #titleBar { background-color: #030712; border-bottom: 1px solid #374151; }
-        #titleLabel { color: #0078D4; font-family: 'Segoe UI Variable', 'Segoe UI'; font-size: 13px; font-weight: 700; letter-spacing: 1.5px; padding-left: 10px; }
-        #titleBar QPushButton { background-color: transparent; border: none; padding: 6px 14px; color: #9CA3AF; }
-        #titleBar QPushButton:hover { background-color: #374151; color: #FFFFFF; }
-        #btn_close:hover { background-color: #EF4444; color: #FFFFFF; }
-
-        QLabel { color: #9CA3AF; font-family: 'Segoe UI Variable'; font-size: 12px; font-weight: 600; background: transparent; }
-
-        QFrame { background-color: #1F2937; border: 1px solid #374151; border-radius: 6px; }
-
-        QLineEdit, QPlainTextEdit, QTreeWidget, QListWidget, QComboBox {
-        background-color: #030712; border: 1px solid #374151; border-radius: 4px;
-        color: #F9FAFB; padding: 4px 8px; font-family: 'Consolas', 'Segoe UI'; font-size: 12px;
-        outline: none;
-        }
-        QLineEdit:focus, QPlainTextEdit:focus { border: 1px solid #0078D4; }
-
-        /* CHECKBOX VISIBILITY */
-        QCheckBox {
-        color: #D1D5DB;
-        font-family: 'Segoe UI';
-        font-size: 12px;
-        font-weight: 500;
-        spacing: 8px;
-        background: transparent;
-        outline: none;
-        }
-        QCheckBox::indicator {
-        width: 18px; height: 18px;
-        border-radius: 4px;
-        border: 2px solid #9CA3AF;
-        background-color: #030712;
-        }
-        QCheckBox::indicator:hover {
-        border: 2px solid #0078D4;
-        background-color: #111827;
-        }
-        QCheckBox::indicator:checked {
-        background-color: #0078D4;
-        border: 2px solid #0078D4;
-        }
-
-        QPushButton#btn_wizard, QPushButton#btn_generate, QPushButton#btn_generate_cisco, QPushButton#btn_test_ssh, QPushButton#btn_open_mremote, QPushButton#btn_deploy {
-        background-color: #0078D4; color: #FFFFFF; font-weight: 700;
-        border: none; border-radius: 4px; padding: 5px 12px;
-        }
-        QPushButton#btn_wizard:hover, QPushButton#btn_generate:hover, QPushButton#btn_generate_cisco:hover, QPushButton#btn_test_ssh:hover, QPushButton#btn_open_mremote:hover, QPushButton#btn_deploy:hover {
-        background-color: #0086F0;
-        }
-        QPushButton#btn_deploy:disabled, QPushButton#btn_test_ssh:disabled, QPushButton#btn_open_mremote:disabled { background-color: #374151; color: #6B7280; }
-
-        QPushButton#btn_remove, QPushButton#btn_copy, QPushButton#btn_reset {
-        background-color: #374151; color: #F9FAFB; font-weight: 600; border-radius: 4px; padding: 5px 12px;
-        }
-        QPushButton#btn_remove:hover { background-color: #EF4444; }
-
-        QTabWidget::pane { border: 1px solid #374151; border-radius: 6px; background: transparent; top: 0px; }
-        QTabBar::tab { background-color: transparent; color: #9CA3AF; padding: 8px 24px; font-weight: 600; border-bottom: 2px solid transparent; }
-
-        QStatusBar { color: #60A5FA; background-color: #030712; border-top: 1px solid #374151; font-weight: 600; }
-      </string>
-    </property>
     <widget class="QWidget" name="centralWidget">
       <layout class="QVBoxLayout" name="mainLayout">
         <property name="spacing">
@@ -155,84 +85,66 @@
           </widget>
         </item>
 
-        <!-- NETWORK CARD: SSID / VLAN / NODE / AUTH / PSK / ROLE -->
         <item>
           <widget class="QFrame" name="card1">
-            <layout class="QGridLayout" name="gridLayout1">
-              <property name="leftMargin">
-                <number>10</number>
-              </property>
-              <property name="topMargin">
-                <number>10</number>
-              </property>
-              <property name="rightMargin">
-                <number>10</number>
-              </property>
-              <property name="bottomMargin">
-                <number>10</number>
-              </property>
-              <item row="0" column="0">
-                <widget class="QLabel" name="label_ssid">
-                  <property name="text">
-                    <string>SSID:</string>
-                  </property>
+            <layout class="QGridLayout" name="gridLayout1" columnstretch="1,1">
+              <item row="0" column="0" colspan="2">
+                <widget class="QLabel" name="networkTitle">
+                  <property name="text"><string>Wireless network</string></property>
                 </widget>
-              </item>
-              <item row="0" column="1">
-                <widget class="QLineEdit" name="entry_essid"/>
-              </item>
-              <item row="0" column="2">
-                <widget class="QLabel" name="label_vlan">
-                  <property name="text">
-                    <string>VLAN:</string>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="3">
-                <widget class="QLineEdit" name="entry_vlan"/>
               </item>
               <item row="1" column="0">
-                <widget class="QLabel" name="label_path">
-                  <property name="text">
-                    <string>NODE:</string>
-                  </property>
+                <widget class="QLabel" name="label_ssid">
+                  <property name="text"><string>SSID</string></property>
+                  <property name="buddy"><cstring>entry_essid</cstring></property>
                 </widget>
-              </item>
-              <item row="1" column="1">
-                <widget class="QLineEdit" name="entry_path">
-                  <property name="readOnly">
-                    <bool>true</bool>
-                  </property>
-                </widget>
-              </item>
-              <item row="1" column="2">
-                <widget class="QLabel" name="label_auth">
-                  <property name="text">
-                    <string>AUTH:</string>
-                  </property>
-                </widget>
-              </item>
-              <item row="1" column="3">
-                <widget class="QComboBox" name="combo_auth"/>
               </item>
               <item row="2" column="0">
-                <widget class="QLabel" name="label_psk">
-                  <property name="text">
-                    <string>PSK:</string>
-                  </property>
+                <widget class="QLineEdit" name="entry_essid"/>
+              </item>
+              <item row="1" column="1">
+                <widget class="QLabel" name="label_vlan">
+                  <property name="text"><string>VLAN</string></property>
+                  <property name="buddy"><cstring>entry_vlan</cstring></property>
                 </widget>
               </item>
               <item row="2" column="1">
-                <widget class="QLineEdit" name="entry_psk"/>
+                <widget class="QLineEdit" name="entry_vlan"/>
               </item>
-              <item row="2" column="2">
-                <widget class="QLabel" name="label_role">
-                  <property name="text">
-                    <string>ROLE:</string>
-                  </property>
+              <item row="3" column="0">
+                <widget class="QLabel" name="label_auth">
+                  <property name="text"><string>Security</string></property>
+                  <property name="buddy"><cstring>combo_auth</cstring></property>
                 </widget>
               </item>
-              <item row="2" column="3">
+              <item row="4" column="0">
+                <widget class="QComboBox" name="combo_auth"/>
+              </item>
+              <item row="3" column="1">
+                <widget class="QLabel" name="label_psk">
+                  <property name="text"><string>Passphrase</string></property>
+                  <property name="buddy"><cstring>entry_psk</cstring></property>
+                </widget>
+              </item>
+              <item row="4" column="1">
+                <widget class="QLineEdit" name="entry_psk"/>
+              </item>
+              <item row="5" column="0">
+                <widget class="QLabel" name="label_path">
+                  <property name="text"><string>Configuration node</string></property>
+                  <property name="buddy"><cstring>entry_path</cstring></property>
+                </widget>
+              </item>
+              <item row="6" column="0">
+                <widget class="QLineEdit" name="entry_path"/>
+              </item>
+              <item row="5" column="1">
+                <widget class="QLabel" name="label_role">
+                  <property name="text"><string>User role</string></property>
+                  <property name="buddy"><cstring>entry_role</cstring></property>
+                </widget>
+              </item>
+              <item row="6" column="1">
                 <widget class="QLineEdit" name="entry_role"/>
               </item>
             </layout>
@@ -244,7 +156,7 @@
           <widget class="QTabWidget" name="siteTabs">
             <widget class="QWidget" name="tabWynn">
               <attribute name="title">
-                <string>Wynn &amp; Encore</string>
+                <string>Wynn &amp;&amp; Encore</string>
               </attribute>
               <layout class="QVBoxLayout" name="verticalLayoutWynn">
                 <item>
@@ -262,21 +174,21 @@
                     <item>
                       <widget class="QCheckBox" name="chk_wynn_legacy">
                         <property name="text">
-                          <string>Legacy Buyout</string>
+                          <string>Legacy buyout</string>
                         </property>
                       </widget>
                     </item>
                     <item>
                       <widget class="QCheckBox" name="chk_encore_conv">
                         <property name="text">
-                          <string>Encore Buyout</string>
+                          <string>Encore buyout</string>
                         </property>
                       </widget>
                     </item>
                     <item>
                       <widget class="QCheckBox" name="chk_wynn_exp">
                         <property name="text">
-                          <string>Expansion Buyout</string>
+                          <string>Expansion buyout</string>
                         </property>
                       </widget>
                     </item>
@@ -304,21 +216,21 @@
                     <item>
                       <widget class="QCheckBox" name="chk_s_redrock">
                         <property name="text">
-                          <string>Red Rock Buyout</string>
+                          <string>Red Rock buyout</string>
                         </property>
                       </widget>
                     </item>
                     <item>
                       <widget class="QCheckBox" name="chk_s_gvr">
                         <property name="text">
-                          <string>GVR Buyout</string>
+                          <string>GVR buyout</string>
                         </property>
                       </widget>
                     </item>
                     <item>
                       <widget class="QCheckBox" name="chk_s_durango">
                         <property name="text">
-                          <string>Durango Buyout</string>
+                          <string>Durango buyout</string>
                         </property>
                       </widget>
                     </item>
@@ -329,122 +241,26 @@
           </widget>
         </item>
 
-        <!--
-          SSH CARD — FIX (UI/UX): Restructured from a single cramped QHBoxLayout
-          to a QGridLayout with two rows. Each field now has enough horizontal space
-          to display its content without truncation at 750px window width.
-
-          Row 0: [IP label] [IP field]   [USER label] [USER field]
-          Row 1: [PASS label] [PASS field (colspan 1)] [DEPLOY button (colspan 1, right-aligned)]
-        -->
         <item>
           <widget class="QFrame" name="card4">
-            <layout class="QGridLayout" name="gridLayoutSSH">
-              <property name="leftMargin">
-                <number>10</number>
-              </property>
-              <property name="topMargin">
-                <number>8</number>
-              </property>
-              <property name="rightMargin">
-                <number>10</number>
-              </property>
-              <property name="bottomMargin">
-                <number>8</number>
-              </property>
-              <property name="horizontalSpacing">
-                <number>8</number>
-              </property>
-              <property name="verticalSpacing">
-                <number>6</number>
-              </property>
-
-              <!-- Single row: IP + User + Pass + Deploy -->
-              <item row="0" column="0">
-                <widget class="QLabel" name="label_ip">
-                  <property name="text">
-                    <string>IP:</string>
-                  </property>
-                  <property name="minimumSize">
-                    <size>
-                      <width>40</width>
-                      <height>0</height>
-                    </size>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="1">
-                <widget class="QLineEdit" name="entry_ip">
-                  <property name="maximumSize">
-                    <size>
-                      <width>140</width>
-                      <height>16777215</height>
-                    </size>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="2">
-                <widget class="QLabel" name="label_user">
-                  <property name="text">
-                    <string>USER:</string>
-                  </property>
-                  <property name="minimumSize">
-                    <size>
-                      <width>44</width>
-                      <height>0</height>
-                    </size>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="3">
-                <widget class="QLineEdit" name="entry_user">
-                  <property name="maximumSize">
-                    <size>
-                      <width>95</width>
-                      <height>16777215</height>
-                    </size>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="4">
-                <widget class="QLabel" name="label_pass">
-                  <property name="text">
-                    <string>PASS:</string>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="5">
-                <widget class="QLineEdit" name="entry_ssh_pass">
-                  <property name="maximumSize">
-                    <size>
-                      <width>170</width>
-                      <height>16777215</height>
-                    </size>
-                  </property>
-                  <property name="echoMode">
-                    <enum>QLineEdit::Password</enum>
-                  </property>
-                </widget>
-              </item>
-              <item row="0" column="6">
-                <widget class="QPushButton" name="btn_deploy">
-                  <property name="minimumSize">
-                    <size>
-                      <width>88</width>
-                      <height>34</height>
-                    </size>
-                  </property>
-                  <property name="maximumSize">
-                    <size>
-                      <width>96</width>
-                      <height>34</height>
-                    </size>
-                  </property>
-                  <property name="text">
-                    <string>DEPLOY</string>
-                  </property>
-                </widget>
-              </item>
+            <layout class="QGridLayout" name="gridLayoutSSH" columnstretch="1,1,1">
+              <item row="0" column="0"><widget class="QLabel" name="label_ip">
+                <property name="text"><string>Controller IP</string></property>
+                <property name="buddy"><cstring>entry_ip</cstring></property>
+              </widget></item>
+              <item row="1" column="0"><widget class="QLineEdit" name="entry_ip"/></item>
+              <item row="0" column="1"><widget class="QLabel" name="label_user">
+                <property name="text"><string>Username</string></property>
+                <property name="buddy"><cstring>entry_user</cstring></property>
+              </widget></item>
+              <item row="1" column="1"><widget class="QLineEdit" name="entry_user"/></item>
+              <item row="0" column="2"><widget class="QLabel" name="label_pass">
+                <property name="text"><string>Password</string></property>
+                <property name="buddy"><cstring>entry_ssh_pass</cstring></property>
+              </widget></item>
+              <item row="1" column="2"><widget class="QLineEdit" name="entry_ssh_pass">
+                <property name="echoMode"><enum>QLineEdit::Password</enum></property>
+              </widget></item>
             </layout>
           </widget>
         </item>
@@ -452,6 +268,9 @@
         <!-- ACTION BUTTONS -->
         <item>
           <layout class="QHBoxLayout" name="buttonLayout">
+            <item><widget class="QPushButton" name="btn_deploy">
+              <property name="text"><string>Deploy</string></property>
+            </widget></item>
             <property name="spacing">
               <number>8</number>
             </property>
@@ -465,21 +284,21 @@
             <item>
               <widget class="QPushButton" name="btn_generate">
                 <property name="text">
-                  <string>GENERATE</string>
+                  <string>Generate script</string>
                 </property>
               </widget>
             </item>
             <item>
               <widget class="QPushButton" name="btn_generate_cisco">
                 <property name="text">
-                  <string>GEN CISCO</string>
+                  <string>Generate script</string>
                 </property>
               </widget>
             </item>
             <item>
               <widget class="QPushButton" name="btn_remove">
                 <property name="text">
-                  <string>REMOVE</string>
+                  <string>Removal script</string>
                 </property>
               </widget>
             </item>
@@ -493,7 +312,7 @@
             <item>
               <widget class="QPushButton" name="btn_copy">
                 <property name="text">
-                  <string>COPY</string>
+                  <string>Copy</string>
                 </property>
               </widget>
             </item>
@@ -507,7 +326,7 @@
             <item>
               <widget class="QPushButton" name="btn_reset">
                 <property name="text">
-                  <string>RESET</string>
+                  <string>Reset</string>
                 </property>
               </widget>
             </item>

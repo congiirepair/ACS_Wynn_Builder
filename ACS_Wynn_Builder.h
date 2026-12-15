@@ -51,35 +51,46 @@
 #include "ui_ACS_Wynn_Builder.h"
 #include <libssh/libssh.h>
 
-// Animated Spectrum starfield painted behind the workspace.
-// Forward declared so moc never has to walk into its header.
-class StarfieldBackground;
-
 // ====================================================
 // SHARED DATA STRUCTURES
 // ====================================================
 
-// FIX (Architecture): AP group data is now encapsulated in a plain struct
-// instead of being exposed as raw public members on the main window.
-// Wizard pages receive a const reference — no more qobject_cast coupling.
+// Tab and wizard indices are shared. Keep the two existing sites in place.
+enum ArubaSite { WynnEncore, Stations, WynnTowers };
+
+struct ArubaTarget {
+    QString ip;
+    QString path;
+    QString role;
+    QString forwardMode;
+    bool fixedRole = false;
+};
+
 struct ApGroupData {
     QStringList wynnLegacy;
     QStringList encoreMain;
     QStringList wynnExpansion;
     QStringList wynnMisc;
+    QList<QPair<QString, QStringList>> towersCategories;
     QStringList redRock;
     QStringList gvr;
     QStringList durango;
     QStringList stationsMisc;
     QStringList ciscoInterfaces;
 
-    // FIX (Architecture): Controller IPs and paths loaded from ap_groups.json
-    // instead of being hardcoded in two separate places in the source.
-    QString wynnControllerIp = "172.25.78.148";
-    QString stationsControllerIp = "24.120.186.116";
+    ArubaTarget wynn{ "172.25.78.148", "/md/WYNN-ENCORE-CONV", "50Mbps-Per-User", "tunnel" };
+    ArubaTarget stations{ "24.120.186.116", "/mm", "10mbps-Per-User", "decrypt-tunnel", true };
+    ArubaTarget towers;
     QString ciscoControllerIp = "98.173.86.102";
-    QString wynnConfigPath = "/md/WYNN-ENCORE-CONV";
-    QString stationsConfigPath = "/mm";
+
+    ArubaTarget target(int site) const {
+        switch (site) {
+        case WynnEncore: return wynn;
+        case Stations: return stations;
+        case WynnTowers: return towers;
+        default: return {};
+        }
+    }
 };
 
 struct UpdateSecurityConfig {
@@ -112,12 +123,6 @@ struct DeploymentOptions {
 // SHARED CONFIG BUILDER (FIX: eliminates duplication)
 // ====================================================
 
-// The per-site user-role policy. Stations has one fixed role and a read-only
-// field; Wynn's field stays free text with a suggested default. Both the form and
-// the script generator read this so the two can never disagree.
-QString defaultArubaRoleForSite(int siteIdx);
-bool arubaRoleIsFixedForSite(int siteIdx);
-
 // FIX (C++ Code): The Aruba CLI generation logic was duplicated verbatim
 // between ACS_Wynn_Builder::buildConfigScript() and WizardPage5::initializePage().
 // It now lives here as a free function consumed by both.
@@ -130,7 +135,8 @@ QString buildArubaConfig(const QString& ssid,
     bool           splashPage,
     int            siteIdx,
     const QStringList& groups,
-    const ApGroupData& apData);
+    const ApGroupData& apData,
+    const QString& internalName = QString());
 
 enum class CiscoWlanSecurity { Wpa2Psk, Open, SplashPage };
 
@@ -205,7 +211,7 @@ private:
     QString currentUser;
     QString currentPassword;
     void closeSession();
-    void deployPersistentInternal(QString script, bool allowReconnect);
+    void deployPersistentInternal(QString script);
     void checkWlanIdsPersistentInternal(bool allowReconnect);
 };
 
@@ -219,7 +225,7 @@ public:
     WizardPage2(QWidget* parent = nullptr);
     bool isComplete() const override;
 };
-class WizardPageSite : public QWizardPage { Q_OBJECT public: WizardPageSite(QWidget* parent = nullptr); };
+class WizardPageSite : public QWizardPage { Q_OBJECT public: WizardPageSite(bool towersAvailable, QWidget* parent = nullptr); };
 class CiscoConnectWizardPage : public QWizardPage {
     Q_OBJECT
 public:
@@ -302,6 +308,7 @@ private:
 class WizardPage5 : public QWizardPage {
     Q_OBJECT
 public:
+    bool validatePage() override;
     WizardPage5(WizardPage4* apPage, ApGroupData data, QWidget* parent = nullptr);
     void initializePage() override;
     QPlainTextEdit* configPreview;
@@ -418,8 +425,6 @@ private slots:
 private:
     Ui::ACS_Wynn_BuilderClass* ui;
     QPoint dragPosition;
-    QScrollArea* workspaceScrollArea = nullptr;
-    StarfieldBackground* starfieldBackground = nullptr;
     bool ciscoSessionConnected = false;
     QString ciscoSessionIp;
     QString ciscoSessionUser;
@@ -440,24 +445,20 @@ private:
     QFrame* heroFrame = nullptr;
     QLabel* heroTitleLabel = nullptr;
     QLabel* heroSubtitleLabel = nullptr;
-    QLabel* modeBadgeLabel = nullptr;
-    QLabel* siteBadgeLabel = nullptr;
-    QLabel* sessionBadgeLabel = nullptr;
     QLabel* outputTitleLabel = nullptr;
-    QLabel* outputSubtitleLabel = nullptr;
     class QProgressBar* deployProgressBar = nullptr;
 
-    QTreeWidget* tree_wynn;
-    QTreeWidget* tree_stations;
+    QTreeWidget* tree_wynn = nullptr;
+    QTreeWidget* tree_stations = nullptr;
+    QTreeWidget* tree_towers = nullptr;
+    QTreeWidget* activeArubaTree() const;
     QLineEdit* search_wynn;
     QLineEdit* search_stations;
     ArubaHighlighter* highlighter;
     QTabBar* modeTabs = nullptr;
-    QFrame* toolbarCard = nullptr;
     QFrame* apGroupSelectorFrame = nullptr;
     QPushButton* btnSelectApGroups = nullptr;
     QLabel* apGroupSummaryLabel = nullptr;
-    QFrame* actionPanelFrame = nullptr;
     QFrame* buyoutOptionsFrame = nullptr;
     QWidget* wynnBuyoutOptionsRow = nullptr;
     QWidget* stationsBuyoutOptionsRow = nullptr;
@@ -490,9 +491,18 @@ private:
 
     // FIX (Architecture): All AP group data lives in one struct, kept private.
     ApGroupData apData;
-    // The Wynn ROLE text as it was when the user left that tab, so the fixed
-    // Stations role does not wipe a role typed by hand.
     QString arubaWynnRole;
+    QComboBox* towersRole = nullptr;
+#ifndef ACS_ROOM_WORKFLOW
+    QComboBox* towersAction = nullptr;
+    QLineEdit* towersGroup = nullptr;
+    QLineEdit* towersExisting = nullptr;
+    QWidget* towersGroupRow = nullptr;
+    void syncTowersForm();
+    QString towersGroupName() const;
+    QString towersScript(bool detach);
+    bool confirmTowersDeployment(bool detach);
+#endif
     UpdateSecurityConfig updateConfig;
     UpdateSecurityConfig testingUpdateConfig;
 
@@ -502,7 +512,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-    const QString CURRENT_VERSION = "2.4.8";
+    const QString CURRENT_VERSION = "2.5.1";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);
@@ -557,7 +567,6 @@ private:
     QList<UpdateReleaseOption> buildReleaseOptions(const QByteArray& metadataBytes) const;
     bool promptForReleaseSelection(const QList<UpdateReleaseOption>& releases, const QString& installedVersion, bool preferTestingChannel);
     int compareVersionStrings(const QString& left, const QString& right) const;
-    void refreshWorkspaceSummary();
     QString currentArubaControllerIp() const;
     QString currentArubaConfigPath() const;
     void syncArubaTargetFields();
@@ -565,21 +574,17 @@ private:
     // selected site tab, so the session can never outlive the target it was for.
     void dropStaleArubaSession();
     void syncModeUi();
-    // Repaints the toolbar chrome in the active vendor's colours (Aruba orange
-    // vs Cisco blue), mirroring the per-site theming in on_siteTabs_currentChanged.
-    void applyModeBranding();
     void loadApGroupsFromJson();
-    void populateTree(QTreeWidget* tree, int siteIndex);
     void executeSearch(QTreeWidget* tree, const QString& text);
-    void applyAdaptiveTheme();
-    void installStarfieldBackground();
+    void applyWorkspaceTheme();
     void saveSessionSettings() const;
     void restoreSessionSettings();
     void updateCiscoConnectionUi();
     void ensureSshSessionDialog(const QString& title, const QString& statusText, bool clearLog = true);
     void ensureOutputDialog(const QString& title, bool clearOutput = false);
-    void setOutputText(const QString& text, const QString& title = "Generated Output");
-    void appendOutputText(const QString& text, const QString& title = "Generated Output");
+    enum class OutputKind { Preview, Generated, Removal, Deployment, WlanIds };
+    void setOutputText(const QString& text, OutputKind kind);
+    void appendOutputText(const QString& text, const QString& title = "Generated script");
     void updateApGroupSelectionSummary();
     void updateBuyoutOptionsUi();
     void showApGroupSelectorDialog(const QString& title, QTreeWidget* sourceTree);

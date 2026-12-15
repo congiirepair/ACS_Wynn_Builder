@@ -4,5 +4,11 @@
 		<file>logo.png</file>
 		<file>aruba.svg</file>
 		<file>cisco.svg</file>
+		<file alias="defaults/ap_groups.json">ap_groups.json</file>
+		<file alias="chevron.svg">icons/chevron.svg</file>
+		<file alias="tick.svg">icons/tick.svg</file>
+		<file alias="calendar.svg">icons/calendar.svg</file>
+		<file alias="copy.svg">icons/copy.svg</file>
+		<file alias="wifi.svg">icons/wifi.svg</file>
     </qresource>
 </RCC>

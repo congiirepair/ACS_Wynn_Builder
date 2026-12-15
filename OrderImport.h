@@ -1,0 +1,33 @@
+#pragma once
+
+#include <QImage>
+#include <QString>
+#include <QMap>
+#include <QStringList>
+
+class QWidget;
+
+namespace OrderImport {
+struct VenueCatalog {
+    QMap<QString,QString> rooms; // Controller AP name -> display name
+    QMap<QString,QStringList> buyouts;
+    int selectedCount = 0;
+};
+struct Coverage {
+    QStringList buyouts, groups;
+    bool keepCurrent = false;
+    bool matched() const { return !buyouts.isEmpty() || !groups.isEmpty(); }
+};
+struct Order {
+    QStringList venues, roomLabels, noteLines;
+    Coverage coverage;
+    bool venueUncertain = false;
+    QString number, company, ssid, password, removal, devices;
+    QString error;
+    bool uncertain = false;
+};
+Order parse(const QString &text);
+Coverage matchCoverage(const Order &order,const VenueCatalog &catalog);
+Order recognize(const QImage &image);
+bool review(QWidget *parent, const QString &target, bool cisco, Order &order,const VenueCatalog &catalog);
+}

@@ -1,0 +1,411 @@
+#include "OrderImport.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
+#include <QSet>
+#include <QDate>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QImageReader>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMimeData>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QThread>
+
+namespace OrderImport {
+static QDate dateFromOrder(QString date) {
+    const auto parts = date.split('/');
+    if (parts.size()!=3) return {};
+    return QDate(parts[2].toInt()+(parts[2].size()==2 ? 2000 : 0),parts[0].toInt(),parts[1].toInt());
+}
+
+// Match entire names. A shared word (for example "Encore" or "Convention")
+// never grants coverage and a room number never expands to a ballroom.
+static QString venueKey(QString s) {
+    static const QRegularExpression separators(R"([\s_\-|\x{2010}-\x{2015}]+)");
+    return s.toCaseFolded().replace(separators," ").simplified();
+}
+
+static QStringList buyoutNames(QString venue) {
+    QString key=venueKey(venue);
+    key.replace(QRegularExpression(R"(\s*[&+]\s*)")," and ");
+    // Confirmed Sales wording. Expansion here does not include Encore.
+    if (key=="legacy and expansion" || key=="wynn legacy and expansion"
+        || key=="wynn convention and meeting space and expansion"
+        || key=="wynn convention and meeting space and expansion buyout")
+        return {"Legacy","Expansion"};
+
+    // For other descriptions require an explicit buyout, not just a hotel name.
+    if (!key.contains(QRegularExpression(R"(\bbuy\s?outs?\b)"))) return {};
+    static const QMap<QString,QString> labels{
+        {"legacy","Legacy"},{"wynn legacy","Legacy"},{"expansion","Expansion"},
+        {"wynn expansion","Expansion"},{"encore","Encore"},{"red rock","Red Rock"},
+        {"green valley ranch","GVR"},{"gvr","GVR"},{"durango","Durango"}};
+    key.remove(QRegularExpression(R"(\bbuy\s?outs?\b)"));
+    QStringList result;
+    for (const auto &part:key.split(QRegularExpression(R"(\s+and\s+|[,/])"))) {
+        const auto name=labels.value(part.simplified());
+        if (name.isEmpty()) return {};
+        if (!result.contains(name)) result<<name;
+    }
+    return result;
+}
+
+Coverage matchCoverage(const Order &order,const VenueCatalog &catalog) {
+    if (order.venueUncertain) return {};
+    QMap<QString,QSet<QString>> aliases;
+    for (auto i=catalog.rooms.cbegin();i!=catalog.rooms.cend();++i) {
+        if (i.key().isEmpty() || i.key().compare("default",Qt::CaseInsensitive)==0 ||
+            i.key().compare("NoAuthApGroup",Qt::CaseInsensitive)==0) continue;
+        for (const QString &name:{i.key(),i.value()}) {
+            const QString key=venueKey(name);
+            if (!key.isEmpty()) aliases[key].insert(i.key());
+        }
+    }
+    Coverage result;
+    auto addRooms=[&](const QString &names) {
+        static const QRegularExpression separator(R"((?i)\s*[,;/+&]\s*|\s+and\s+)");
+        const auto parts=aliases.contains(venueKey(names))?QStringList{names}:names.split(separator);
+        for (const auto &part:parts) {
+            const auto candidates=aliases.value(venueKey(part));
+            if (candidates.size()!=1) return false;
+            if (!result.groups.contains(*candidates.begin())) result.groups<<*candidates.begin();
+        }
+        return true;
+    };
+
+    // Sales may narrow a venue-wide heading in the order's room or AP field.
+    // Never fall back to the heading if even one named room is unresolved.
+    for (const auto &line:order.roomLabels)
+        if (!addRooms(line)) return {};
+    // Unparsed notes may contain a restriction. Never infer a full buyout
+    // from the heading when a note cannot be accounted for.
+    for (const auto &line:order.noteLines)
+        if (!addRooms(line)) return {};
+    if (!result.groups.isEmpty()) return result;
+
+    for (const auto &line:order.venues) {
+        const auto areas=buyoutNames(line);
+        if (areas.isEmpty()) {
+            if (!addRooms(line)) return {};
+            continue;
+        }
+        for (const auto &area:areas)
+            if (catalog.buyouts.value(area).isEmpty()) return {};
+        if (!result.buyouts.isEmpty() && result.buyouts!=areas) return {};
+        result.buyouts=areas;
+    }
+    if (!result.groups.isEmpty()) result.buyouts.clear();
+    return result;
+}
+
+static void readVenue(Order &out,const QString &line,bool inNotes,bool titleExpected) {
+    static const QRegularExpression sensitive(R"((?i)@|\b(?:SSID|password|passphrase|PSK|e-?mail|contact|csr|phone)\b)");
+    if (sensitive.match(line).hasMatch()) return;
+    static const QRegularExpression room(R"((?i)^(?:please\s+)?(?:use\s+)?(?:AP[\s_-]*groups?|rooms?|meeting rooms?)\s*(?:[:=#-]\s*|\s+)(.+)$)");
+    static const QRegularExpression venue(R"((?i)^(?:location|venue|coverage)\s*[:=]\s*(.+)$)");
+    static const QRegularExpression title(R"(^([^:]+?)\s+[-\x{2013}\x{2014}]\s+(.+)$)");
+    static const QRegularExpression service(R"((?i):\s*(?:(?:staff|event|guest|private|dedicated|custom)\s+)?(?:wi[\s-]?fi|wireless|wlan)\b\s*$)");
+    static const QRegularExpression trailingRoom(R"((?i)^(.+?)\s+(?:AP[\s_-]*group|room)(?:\s+only)?\.?$)");
+    static const QRegularExpression only(R"((?i)\s+only\.?$)");
+    const auto addPlace=[&](QString description) {
+        description.remove(service);
+        const auto label=room.match(description);
+        if (label.hasMatch()) out.roomLabels<<label.captured(1).remove(only).trimmed();
+        else out.venues<<description.trimmed();
+    };
+    const auto named=room.match(line), place=venue.match(line), header=title.match(line);
+    if (named.hasMatch()) {
+        out.roomLabels<<named.captured(1).remove(service).remove(only).trimmed();
+    } else if (place.hasMatch()) {
+        addPlace(place.captured(1));
+    } else if (!inNotes && header.hasMatch() && (titleExpected || service.match(line).hasMatch())) {
+        if (out.company.isEmpty()) out.company=header.captured(1).trimmed();
+        addPlace(header.captured(2));
+    } else if (!inNotes && line.startsWith('+') && !out.venues.isEmpty()) {
+        out.venues.last()+=" "+QString(line).remove(service).trimmed();
+    } else if (inNotes) {
+        const auto suffix=trailingRoom.match(line);
+        if (suffix.hasMatch()) out.roomLabels<<suffix.captured(1).trimmed();
+        else if (!buyoutNames(line).isEmpty()) out.venues<<line;
+        else out.noteLines<<QString(line).remove(only).trimmed();
+    } else if (service.match(line).hasMatch() || !buyoutNames(line).isEmpty()) {
+        out.venues<<QString(line).remove(service).trimmed();
+    }
+}
+
+// Only recognized fields enter the draft. Free-form notes are data, never CLI.
+Order parse(const QString &text) {
+    static const QRegularExpression number(R"((?i)\bInstall\s+Info\s*#\s*(\d+)\b)");
+    static const QRegularExpression devices(R"((?i)\((\d{1,4})\)\s*Wireless\s+Devices?\b)");
+    static const QRegularExpression date(R"(\b\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})\b)");
+    static const QRegularExpression ssid(R"((?i)^[^a-z0-9]*SSID(?:\s*[:=]\s*|\s+)(.*)$)");
+    static const QRegularExpression secret(R"((?i)(?:^|\s+)(?:Password|Passphrase|PSK)\s*[:=]\s*)");
+    static const QRegularExpression heading(R"((?i)^Notes(?:\s*:\s*(.*))?$)");
+    static const QRegularExpression company(R"((?i)^(?:Company|Customer)\s*:\s*(.+)$)");
+    Order out;
+    auto lines=text.split('\n');
+    bool titleExpected=false, hasSsid=false, hasPassword=false, inNotes=false;
+    for (auto raw:lines) {
+        QString line=raw.trimmed();
+        if (line.isEmpty()) continue;
+        if (line.startsWith("Engineering Data",Qt::CaseInsensitive)) break;
+        const auto id=number.match(line);
+        if (id.hasMatch()) {
+            if (!out.number.isEmpty()) {
+                out.error="Multiple orders found. Crop to a single order.";
+                return out;
+            }
+            out.number=id.captured(1);
+            titleExpected=true;
+            continue;
+        }
+        const auto notes=heading.match(line);
+        if (notes.hasMatch()) {
+            inNotes=true;
+            titleExpected=false;
+            line=notes.captured(1).trimmed();
+            if (line.isEmpty()) continue;
+        }
+        readVenue(out,line,inNotes,titleExpected);
+        titleExpected=false;
+        const auto named=company.match(line);
+        if (named.hasMatch()) out.company=named.captured(1).trimmed();
+
+        const auto qty=devices.match(line);
+        if (qty.hasMatch()) {
+            if (!out.devices.isEmpty()) {
+                out.error="Multiple device counts found. Crop to one service.";
+                return out;
+            }
+            out.devices=qty.captured(1);
+        }
+        auto matches=date.globalMatch(line);
+        if (matches.hasNext() && !hasSsid) {
+            const auto first=dateFromOrder(matches.next().captured());
+            if (matches.hasNext()) {
+                const auto end=dateFromOrder(matches.next().captured());
+                if (!matches.hasNext() && first.isValid() && end.isValid() && end>=first)
+                    out.removal=end.toString("MM/dd/yyyy");
+            }
+        }
+        const auto name=ssid.match(line);
+        if (name.hasMatch()) {
+            if (hasSsid) {
+                out.error="Multiple SSIDs found. Import one at a time.";
+                return out;
+            }
+            hasSsid=true;
+            line=name.captured(1);
+        } else if (!hasSsid || !secret.match(line).hasMatch() || secret.match(line).capturedStart()!=0)
+            continue;
+        const auto key=secret.match(line);
+        if (key.hasMatch()) {
+            if (hasPassword || secret.match(line,key.capturedEnd()).hasMatch()) {
+                out.error="Multiple passwords found. Crop to one WLAN.";
+                return out;
+            }
+            hasPassword=true;
+            out.password=line.mid(key.capturedEnd()).trimmed();
+            line=line.left(key.capturedStart()).trimmed();
+        }
+        if (name.hasMatch()) {
+            if (line.contains(QRegularExpression(R"((?i)\b(?:password|passphrase|psk)\b)"))) {
+                out.error="The SSID and password were not separated clearly. Paste the order text.";
+                return out;
+            }
+            out.ssid=line.trimmed();
+        }
+    }
+    if (out.ssid.isEmpty()) out.error="No SSID found. Include the Notes section or paste the text.";
+    return out;
+}
+
+bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const VenueCatalog &catalog) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Import order");
+    dialog.setMinimumWidth(488);
+    auto *layout=new QVBoxLayout(&dialog);
+    layout->setContentsMargins(20,18,20,18);
+    layout->setSpacing(12);
+    auto *title=new QLabel("Import order for "+target);
+    title->setObjectName("panelTitle");
+    layout->addWidget(title);
+    auto *buttons=new QHBoxLayout;
+    auto *paste=new QPushButton("Paste order");
+    paste->setToolTip("Read a screenshot or text from the clipboard");
+    paste->setObjectName("pasteOrder");
+    auto *file=new QPushButton("Open screenshot");
+    buttons->addWidget(paste); buttons->addWidget(file);
+    buttons->addStretch();
+    layout->addLayout(buttons);
+    auto *status=new QLabel("Paste a screenshot or order text, or open an image. Recognition runs on this PC.");
+    status->setWordWrap(true);
+    status->setTextFormat(Qt::PlainText);
+    status->setObjectName("secondary");
+    layout->addWidget(status);
+    auto *fields=new QWidget;
+    auto *grid=new QFormLayout(fields);
+    grid->setContentsMargins(0,0,0,0);
+    grid->setVerticalSpacing(8);
+    auto entry=[&](QString name,QString caption) {
+        auto *e=new QLineEdit(fields); e->setObjectName(name); grid->addRow(caption,e); return e;
+    };
+    QLineEdit *company=nullptr,*date=nullptr,*devices=nullptr;
+    if (cisco) {
+        company=entry("importCompany","Company");
+        date=entry("importDate","Removal date");
+        date->setPlaceholderText("MM/DD/YYYY");
+        devices=entry("importDevices","Max clients");
+    }
+    auto *ssid=entry("importSSID","SSID");
+    auto *key=entry("importKey","WiFi password");
+    key->setEchoMode(QLineEdit::Password);
+    key->setPlaceholderText("Check the original order");
+    auto *show=new QCheckBox("Show WiFi password");
+    grid->addRow("",show);
+    QObject::connect(show,&QCheckBox::toggled,key,[key](bool yes){
+        key->setEchoMode(yes?QLineEdit::Normal:QLineEdit::Password);
+    });
+    Coverage suggestion;
+    auto *coverage=new QComboBox(fields);
+    coverage->setObjectName("importCoverage");
+    coverage->setAccessibleName("AP coverage");
+    coverage->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    grid->addRow("AP coverage",coverage);
+    auto *hint=new QLabel;
+    hint->setTextFormat(Qt::PlainText);
+    hint->setWordWrap(true); hint->setObjectName("secondary");
+    grid->addRow(hint);
+    QString reason;
+    auto explain=[&] {
+        const auto choice=coverage->currentData().toString();
+        QString text;
+        if (choice=="suggest") {
+            text=suggestion.buyouts.isEmpty() ? "Only the listed AP groups will be selected. All buyouts will be off."
+                : "Only the listed buyouts will be selected.";
+            if (catalog.selectedCount) text+=" This replaces the current AP selections.";
+        } else if (choice=="keep") {
+            text="Keeps your current AP groups and buyouts. Verify they belong to this order.";
+        } else {
+            text=reason;
+            if (catalog.selectedCount) text+=" Previous AP selections will be cleared.";
+        }
+        hint->setText(text+" Check the password. Applying sets WPA2-PSK.");
+    };
+    QObject::connect(coverage,&QComboBox::currentIndexChanged,&dialog,explain);
+    layout->addWidget(fields);
+    fields->hide();
+    auto *box=new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *apply=box->addButton("Apply to form",QDialogButtonBox::AcceptRole);
+    apply->setObjectName("applyOrder");
+    apply->setEnabled(false);
+    layout->addWidget(box);
+    box->button(QDialogButtonBox::Cancel)->setDefault(true);
+    QObject::connect(box,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    auto showDraft=[&](const Order &o) {
+        show->setChecked(false);
+        suggestion=matchCoverage(o,catalog);
+        coverage->clear();
+        if (suggestion.matched()) {
+            QString text=suggestion.groups.join(", ");
+            if (!suggestion.buyouts.isEmpty()) {
+                QStringList names;
+                for (const auto &area:suggestion.buyouts) names<<catalog.buyouts.value(area);
+                names.removeDuplicates();
+                text=QString("%1 buyout%2 (%3 groups)").arg(suggestion.buyouts.join(" + "),
+                    suggestion.buyouts.size()>1?"s":"").arg(names.size());
+            }
+            coverage->addItem(text,"suggest");
+            coverage->setItemData(0,text,Qt::ToolTipRole);
+        }
+        reason=o.venueUncertain?"The two scans disagree on coverage. Verify the venue manually.":
+            suggestion.matched()?"Choose AP groups on the main form.":"No clear venue match. Choose AP groups on the main form.";
+        coverage->addItem("Choose manually on the form","clear");
+        if (catalog.selectedCount)
+            coverage->addItem(QString("Keep current coverage (%1 group%2)").arg(catalog.selectedCount).arg(catalog.selectedCount==1?"":"s"),"keep");
+        coverage->setEnabled(coverage->count()>1);
+        explain();
+        fields->setVisible(o.error.isEmpty());
+        apply->setEnabled(o.error.isEmpty());
+        ssid->setText(o.ssid); key->setText(o.password);
+        if (cisco) {
+            company->setText(o.company); date->setText(o.removal); devices->setText(o.devices);
+        }
+        status->setText(!o.error.isEmpty()?o.error:(o.number.isEmpty()?"Review recognized fields":"Review order #"+o.number));
+        if (o.error.isEmpty() && o.uncertain)
+            status->setText("OCR results differ. Compare the fields with the original, especially the WiFi password.");
+        dialog.adjustSize();
+    };
+    QThread *worker=nullptr;
+    Order result;
+    auto readImage=[&](QImage image) {
+        fields->hide(); apply->setEnabled(false);
+        paste->setEnabled(false); file->setEnabled(false);
+        status->setText("Reading the screenshot on this PC...");
+        worker=QThread::create([&result,image]{result=recognize(image);});
+        QObject::connect(worker,&QThread::finished,&dialog,[&]{
+            worker->wait();
+            delete worker;
+            worker=nullptr;
+            paste->setEnabled(true); file->setEnabled(true);
+            showDraft(result);
+        });
+        worker->start();
+    };
+    QObject::connect(paste,&QPushButton::clicked,&dialog,[&]{
+        auto *clipboard=QApplication::clipboard();
+        if (clipboard->mimeData() && clipboard->mimeData()->hasImage()) readImage(clipboard->image());
+        else showDraft(parse(clipboard->text().left(65536)));
+    });
+    QObject::connect(file,&QPushButton::clicked,&dialog,[&]{
+        const auto path=QFileDialog::getOpenFileName(&dialog,"Open order screenshot",{},
+            "Images (*.png *.jpg *.jpeg *.bmp)");
+        if (path.isEmpty()) return;
+        QImageReader reader(path);
+        const auto size=reader.size();
+        if (!size.isValid() || qint64(size.width())*size.height()>24000000) {
+            Order failed; failed.error="Open a PNG, JPEG or BMP screenshot under 24 megapixels.";
+            showDraft(failed); return;
+        }
+        readImage(reader.read());
+    });
+    QObject::connect(apply,&QPushButton::clicked,&dialog,[&]{
+        auto name=ssid->text().trimmed();
+        auto password=key->text();
+        static const QRegularExpression invalid(R"re(["\\\x00-\x1f\x7f-\x9f])re");
+        if (name.isEmpty() || name.toUtf8().size()>32 || name.contains(invalid)) {
+            status->setText("Check the SSID. Use 1-32 bytes without quotes or backslashes.");
+            ssid->setFocus(); return;
+        }
+        if (!QRegularExpression(R"(^[ -~]{8,63}\z)").match(password).hasMatch() || password.contains(invalid)) {
+            status->setText("Check the password. Use 8-63 printable characters without quotes or backslashes. For an open network, configure the form manually.");
+            key->setFocus(); return;
+        }
+        if (cisco) {
+            auto removal=QDate::fromString(date->text().trimmed(),"MM/dd/yyyy");
+            auto clients=devices->text().trimmed();
+            if (company->text().trimmed().isEmpty() || company->text().contains(invalid) || company->text().contains('@')
+                || !removal.isValid() || !QRegularExpression("^[1-9][0-9]{0,3}$").match(clients).hasMatch()
+                || clients.toInt()>5000) {
+                status->setText("Check the company, removal date (MM/DD/YYYY) and device count (1-5000).");
+                return;
+            }
+            order.company=company->text().trimmed(); order.devices=clients;
+            order.removal=removal.toString("MM/dd/yyyy");
+        }
+        order.coverage=coverage->currentData()=="suggest"?suggestion:Coverage{};
+        order.coverage.keepCurrent=coverage->currentData()=="keep";
+        order.ssid=name; order.password=password;
+        dialog.accept();
+    });
+    const auto accepted=dialog.exec()==QDialog::Accepted;
+    if (worker) { worker->wait(); delete worker; }
+    return accepted;
+}
+}

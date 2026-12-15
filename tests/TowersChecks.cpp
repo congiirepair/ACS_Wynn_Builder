@@ -1,0 +1,418 @@
+#if !defined(ACS_FORM_CHECKS) || defined(ACS_ROOM_WORKFLOW)
+#error Build using CONFIG+=qa_tests or CONFIG+=release_checks.
+#endif
+#include "ACS_Wynn_Builder.cpp"
+#include <QtWidgets>
+static int checks=0;
+#define CHECK(condition) do {++checks; if (!(condition)) {fprintf(stderr,"FAILED line %d: %s\n",__LINE__,#condition); return 1;}} while(false)
+
+int main(int argc,char **argv) {
+    QApplication app(argc,argv);
+    CHECK(QGuiApplication::platformName()=="offscreen");
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir temp;
+    CHECK(temp.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
+    ACS_Wynn_Builder window;
+    window.show();
+    auto snap=[&](QString file,int width=1069,int height=656) {
+        window.resize(width,height);
+        app.processEvents();app.processEvents();
+        window.grab().save(file+".png");
+    };
+    auto *tabs=window.findChild<QTabWidget*>("siteTabs");
+    auto *mode=window.findChild<QTabBar*>("modeSwitcher");
+    auto *action=window.findChild<QComboBox*>("towersAction");
+    auto *group=window.findChild<QLineEdit*>("customAcsGroup");
+    auto *existing=window.findChild<QLineEdit*>("towersExisting");
+    auto *role=window.findChild<QComboBox*>("towersRole");
+    auto *out=window.findChild<QPlainTextEdit*>("text_output");
+    auto *ssid=window.findChild<QLineEdit*>("entry_essid");
+    auto *vlan=window.findChild<QLineEdit*>("entry_vlan");
+    auto *psk=window.findChild<QLineEdit*>("entry_psk");
+    auto *deploy=window.findChild<QPushButton*>("btn_deploy");
+    auto *remove=window.findChild<QPushButton*>("btn_remove");
+    auto *create=window.findChild<QPushButton*>("btn_generate");
+    auto *reset=window.findChild<QPushButton*>("btn_reset");
+    auto *imports=window.findChild<QPushButton*>("importOrder");
+    auto *security=window.findChild<QComboBox*>("combo_auth");
+    auto *node=window.findChild<QLineEdit*>("entry_path");
+    auto *buyout=window.findChild<QFrame*>("buyoutOptionsFrame");
+    CHECK(tabs && role && action && group && existing && out && deploy && remove && create && tabs->count()==3);
+    CHECK(!window.findChild<QWidget*>("roomPanel") && !window.findChild<QWidget*>("roomSearch"));
+    CHECK(!action->isVisible() && !group->isVisible() && imports->isVisible());
+    tabs->setCurrentIndex(WynnTowers);
+    snap("towers");
+    CHECK(window.findChild<QLineEdit*>("entry_ip")->text()=="172.25.121.132");
+    CHECK(node->isReadOnly() && node->text()=="/md/WYNN-ENCORE");
+    CHECK(!buyout->isVisible() && !imports->isVisible() && action->isVisible() && group->isVisible());
+    CHECK(role->count()==4 && role->currentText()=="50Mbps-Per-User");
+    CHECK(!deploy->isEnabled() && ssid->isVisible() && !existing->isVisible());
+    const auto tree=tabs->widget(WynnTowers)->findChild<QTreeWidget*>();
+    CHECK(tree && tree->topLevelItemCount()==2);
+    auto *fair=tree->topLevelItem(0);
+    auto *digi=tree->topLevelItem(1);
+    CHECK(fair->childCount()==1 && fair->child(0)->data(0,Qt::UserRole)=="Fairway-Villa-Wireless");
+    CHECK(digi->childCount()==72);
+    auto generate=[&]{create->click();return out->toPlainText();};
+    CHECK(generate().startsWith("! ERROR:"));
+    ssid->setText("Example Guest");
+    psk->setText("test-key-only");
+    CHECK(!out->toPlainText().contains(psk->text()));
+    auto plain=generate();
+    CHECK(plain.contains("Unassigned WLAN") && !plain.contains("ap-group \"") && plain.contains("forward-mode tunnel"));
+    group->setText("OpenAI");
+    vlan->setText("205");
+    CHECK(out->toPlainText().contains("ACS_OpenAI"));
+    snap("custom");
+    for (int i=0;i<4;++i) {
+        role->setCurrentIndex(i);
+        auto script=generate();
+        CHECK(script.contains("initial-role \""+role->currentText()+"\""));
+        CHECK(script.contains("ap-group \"ACS_OpenAI\"") && script.contains("vlan 205"));
+        CHECK(script.contains("essid \"Example Guest\"") && script.contains("virtual-ap \"ACS_Example Guest\""));
+        CHECK(!script.contains("ap-regroup") && !script.contains("Catwalk"));
+#ifdef ACS_QA_BUILD
+        CHECK(!deploy->isEnabled());
+#else
+        CHECK(deploy->isEnabled());
+#endif
+    }
+    const auto newScript=out->toPlainText();
+    const QString baseline="ap-group \"Fairway-Villa-Wireless\"\n"
+        "wlan virtual-ap \"Existing\"\nwlan ssid-profile \"Existing\"\nwlan ht-ssid-profile \"Existing\"\n"
+        "aaa profile \"Existing\"\naaa authentication dot1x \"Existing\"\n";
+    CHECK(checkTowersDefinitions(newScript,baseline).isEmpty());
+    CHECK(!checkTowersDefinitions(newScript,QString()).isEmpty());
+    CHECK(!checkTowersDefinitions(newScript,baseline+"--More--").isEmpty());
+    for (auto type:{"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile","aaa profile","aaa authentication dot1x"}) {
+        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"ACS_Example Guest\"\n").isEmpty());
+        CHECK(!checkTowersDefinitions(newScript,baseline+type+" \"acs_example guest\"\n").isEmpty());
+    }
+    ApGroupData checked;
+    loadWynnTowers(bundledTowersConfig(),checked);
+    auto bad=bundledTowersConfig();
+    bad["config_path"]="/md/WRONG";
+    ApGroupData invalid;
+    loadWynnTowers(bad,invalid);
+    CHECK(invalid.towers.ip.isEmpty());
+    CHECK(newScript.contains("\ncd /md/WYNN-ENCORE\nconfigure terminal\n"));
+    CHECK(matchesArubaTarget(newScript,WynnTowers,checked));
+    CHECK(!matchesArubaTarget(newScript,WynnEncore,checked));
+    CHECK(!matchesArubaTarget(newScript+"\ncd /mm",WynnTowers,checked));
+    CHECK(!matchesArubaTarget(QString(newScript).replace("cd /md/","change-config-node /md/"),WynnTowers,checked));
+    CHECK(!matchesArubaTarget(QString(newScript).replace("cd /md/","cd /mm/"),WynnTowers,checked));
+    CHECK(sessionMatchesScript(newScript,checked.towers.ip,false));
+    CHECK(!sessionMatchesScript(newScript,checked.wynn.ip,false));
+    CHECK(!sessionMatchesScript(newScript,checked.towers.ip,true));
+    CHECK(towersPromptMatches("cd /md/WYNN-ENCORE\r\n(TEST) [WYNN-ENCORE] #",towersConfigNode));
+    CHECK(towersPromptMatches("configure terminal\r\n(TEST) *[WYNN-ENCORE] (config) #",towersConfigNode));
+    CHECK(!towersPromptMatches("cd /md/WYNN-ENCORE\r\n(TEST) [WYNN-ENCORE-CONV] #",towersConfigNode));
+    CHECK(!towersPromptMatches("(TEST) [WYNN-ENCORE] #",towersConfigNode));
+    CHECK(!towersPromptMatches("",towersConfigNode));
+    CHECK(!findCommandErrorLine("cd /md/WYNN-ENCORE","% Invalid input detected",false).isEmpty());
+#ifndef ACS_QA_BUILD
+    auto review=[&](QString target) {
+        bool ok=false;
+        QTimer::singleShot(0,&window,[&]{
+            auto *box=qobject_cast<QMessageBox*>(app.activeModalWidget());
+            if(!box) return;
+            ok=box->windowTitle()=="Review Wynn Towers" && box->text().contains(target)
+                && box->text().contains("/md/WYNN-ENCORE") && box->text().contains(checked.towers.ip)
+                && box->defaultButton()==box->button(QMessageBox::Cancel)
+                && !box->text().contains("test-key-only");
+            box->reject();
+        });
+        deploy->click();
+        app.processEvents();
+        return ok;
+    };
+    CHECK(review("ACS_OpenAI") && out->toPlainText()==newScript);
+    out->appendPlainText("extra text");
+    CHECK(!deploy->isEnabled());
+    CHECK(generate()==newScript && deploy->isEnabled());
+#endif
+    group->setText("ACS_OpenAI");
+    CHECK(!generate().contains("ACS_ACS_"));
+    remove->click();
+    const auto removal=out->toPlainText();
+#ifndef ACS_QA_BUILD
+    CHECK(review("Detach ACS_Example Guest"));
+#endif
+    CHECK(removal.contains("no virtual-ap \"ACS_Example Guest\"") && !removal.contains("no wlan") && !removal.contains("no ap-group"));
+    for(auto invalid:{"ACS_","unwanted\"","Name;end","test name","DigiValet-Sample","too-long-for-an-acs-group-name-example"}) {
+        group->setText(invalid);
+        CHECK(generate().startsWith("! ERROR:"));
+    }
+    action->setCurrentIndex(GroupOnly);
+    CHECK(!ssid->isVisible() && !psk->isVisible() && !remove->isVisible());
+    group->setText("Summit");
+    auto emptyGroup=generate();
+#ifndef ACS_QA_BUILD
+    CHECK(review("ACS_Summit"));
+#endif
+    CHECK(emptyGroup.contains("ap-group \"ACS_Summit\"") && !emptyGroup.contains("virtual-ap") &&
+          !emptyGroup.contains("aaa ") && !emptyGroup.contains("wlan ssid") && !emptyGroup.contains("test-key-only"));
+    snap("group-only");
+    action->setCurrentIndex(LinkWlan);
+    existing->setText("Hotel-Services");
+    CHECK(existing->isVisible() && !ssid->isVisible());
+    auto link=generate();
+    CHECK(link.contains("virtual-ap \"Hotel-Services\"") && !link.contains("wlan virtual-ap") && !link.contains("aaa profile"));
+    remove->click();
+    CHECK(out->toPlainText().startsWith("! ERROR:"));
+    group->clear();
+    CHECK(generate().startsWith("! ERROR:"));
+    bool pickerWorked=false;
+    QTimer::singleShot(0,&window,[&]{
+        auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+        if (!dialog) return;
+        auto *list=dialog->findChild<QTreeWidget*>();
+        auto *search=dialog->findChild<QLineEdit*>();
+        if (!list || !search) {dialog->reject();return;}
+        dialog->grab().save("picker.png");
+        search->setText("60601");
+        auto *rooms=list->topLevelItem(1);
+        for (int i=0;i<rooms->childCount();++i) {
+            auto *child=rooms->child(i);
+            if (child->text(0).endsWith("60601") && !child->isHidden()) {
+                child->setCheckState(0,Qt::Checked);pickerWorked=true;
+            }
+        }
+        dialog->accept();
+    });
+    CHECK(QMetaObject::invokeMethod(&window,"on_btn_select_ap_groups_clicked") && pickerWorked);
+    CHECK(!group->isEnabled());
+    existing->setText("ACS_Sample");
+    CHECK(generate().contains("ap-group \"DigiValet-Villa-RM-60601\""));
+    fair->child(0)->setCheckState(0,Qt::Checked);
+    snap("villas",860,560);
+    link=generate();
+    CHECK(link.contains("ap-group \"Fairway-Villa-Wireless\"") && link.count("  virtual-ap \"ACS_Sample\"")==2);
+    CHECK(!link.contains("wlan virtual-ap") && !link.contains("ap-regroup"));
+#ifndef ACS_QA_BUILD
+    CHECK(review("every AP in Fairway Villa"));
+#endif
+    remove->click();
+    CHECK(out->toPlainText().count("no virtual-ap")==2 && !out->toPlainText().contains("no wlan"));
+    action->setCurrentIndex(NewWlan);
+    security->setCurrentText("Open");
+    vlan->clear();
+    group->clear();
+    auto villa=generate();
+    CHECK(villa.contains("opmode opensystem") && !villa.contains("  vlan ") && !villa.contains("wpa-passphrase"));
+    CHECK(villa.contains("Fairway-Villa-Wireless") && !villa.contains("Spa-Villa"));
+    CHECK(villa.count("\nap-group ")==2 && villa.contains("DigiValet-Villa-RM-60601"));
+    fair->child(0)->setCheckState(0,Qt::Unchecked);
+    for(int n=0;n<digi->childCount();++n)
+        digi->child(n)->setCheckState(0,Qt::Unchecked);
+    CHECK(generate().contains("Unassigned WLAN"));
+    for(int n=0;n<digi->childCount();++n) {
+        auto *item=digi->child(n);
+        item->setCheckState(0,Qt::Checked);
+        auto result=generate();
+        CHECK(matchesArubaTarget(result,WynnTowers,checked));
+        const QString name=item->data(0,Qt::UserRole).toString();
+        const QString membership="ap-group \""+name+"\"\n  virtual-ap \"ACS_Example Guest\"\n!\nend\nwrite memory";
+        CHECK(result.count("\nap-group ")==1 && result.endsWith(membership));
+        CHECK(!result.contains("\n  no virtual-ap ") && !result.contains("\nno ap-group "));
+        const QString defs=baseline+"ap-group \""+name+"\"\n";
+        CHECK(!checkTowersDefinitions(result,baseline).isEmpty());
+        CHECK(checkTowersDefinitions(result,defs).isEmpty());
+        remove->click();
+        const auto detach=out->toPlainText();
+        CHECK(detach.endsWith("\nconfigure terminal\n"+QString(membership).replace("  virtual-ap ","  no virtual-ap ")));
+        CHECK(!checkTowersDefinitions(detach,defs).isEmpty());
+        CHECK(checkTowersDefinitions(detach,defs+"wlan virtual-ap \"ACS_Example Guest\"\n").isEmpty());
+        action->setCurrentIndex(LinkWlan);
+        existing->setText("Existing");
+        const auto attach=generate();
+        CHECK(attach.endsWith("\nconfigure terminal\n"+QString(membership).replace("ACS_Example Guest","Existing")));
+        CHECK(checkTowersDefinitions(attach,defs).isEmpty());
+        action->setCurrentIndex(NewWlan);
+        CHECK(result.contains("ap-group \""+item->data(0,Qt::UserRole).toString()+"\"") && !result.contains("ap-regroup"));
+        item->setCheckState(0,Qt::Unchecked);
+    }
+    group->setText("Summit"); snap("compact",860,560);
+    group->clear();
+    CHECK(!deploy->isEnabled());
+    reset->click();
+    CHECK(ssid->text().isEmpty() && group->text().isEmpty() && existing->text().isEmpty());
+    CHECK(role->currentText()=="50Mbps-Per-User" && action->currentIndex()==NewWlan);
+    tabs->setCurrentIndex(Stations); snap("stations");
+    CHECK(!group->isVisible() && imports->isVisible() && buyout->isVisible());
+    CHECK(window.findChild<QLineEdit*>("entry_role")->isReadOnly());
+    ssid->setText("Guest"); security->setCurrentText("Open");
+    CHECK(generate().contains("forward-mode decrypt-tunnel"));
+    tabs->setCurrentIndex(WynnEncore); snap("wynn");
+    CHECK(generate().contains("forward-mode tunnel") && !out->toPlainText().contains("ACS_Example"));
+    tabs->setCurrentIndex(WynnTowers);
+    action->setCurrentIndex(GroupOnly);
+    mode->setCurrentIndex(1); snap("cisco",860,560);
+    CHECK(!action->isVisible() && !group->isVisible() && !deploy->isEnabled() && imports->isVisible());
+    mode->setCurrentIndex(0); CHECK(action->isVisible() && !remove->isVisible());
+    tabs->setCurrentIndex(WynnEncore); CHECK(ssid->isVisible() && remove->isVisible());
+    ApGroupData data; loadWynnTowers(bundledTowersConfig(),data);
+    for(auto name:{"Wynn-Catwalk-Wireless","Encore-Catwalk-Wireless","Wynn-Roof-Wireless-30Up","Encore-Roof-Wireless-30Up",
+                   "DigiValet-Villa-RM-99999","Spa-Villa-Wireless","default","ACS_DigiValet"}) {
+        CHECK(!allowedTowersGroup(name,data));
+        CHECK(buildArubaConfig("Example","","Open","","",false,false,WynnTowers,{name},data,"ACS_Example").startsWith("! ERROR:"));
+    }
+    const QString example="Install Info #100001\nSample Events - Wynn Convention and Meeting Space + Expansion: Staff Wi-Fi\n"
+        "Onsite Contact: Example Person\n12/16/26 12:00 AM - 01/03/27 11:00 PM : (30) Wireless Devices (25-49)\n"
+        "Notes\nSSID: Sample Staff Password: ExampleOnly7\nEngineering Data\n";
+    const auto draft=OrderImport::parse(example);
+    CHECK(draft.ssid=="Sample Staff" && draft.password=="ExampleOnly7");
+    CHECK(draft.number=="100001" && draft.company=="Sample Events");
+    CHECK(draft.removal=="01/03/2027" && draft.devices=="30");
+    CHECK(OrderImport::parse("SSID Guest\nPSK: anotherkey").password=="anotherkey");
+    CHECK(!OrderImport::parse("No network details").error.isEmpty());
+    CHECK(!OrderImport::parse("SSID: Alpha\nSSID: Beta").error.isEmpty());
+    CHECK(!OrderImport::parse("SSID: Alpha Password: one Password: two").error.isEmpty());
+    CHECK(OrderImport::parse("SSID: Guest\nType: Open").password.isEmpty());
+    CHECK(OrderImport::parse("Password: not-a-wlan\nSSID: Net").password.isEmpty());
+    OrderImport::VenueCatalog catalog;
+    catalog.buyouts={{"Legacy",{"Alsace"}},{"Expansion",{"Avignon"}},{"Encore",{"Bach"}}};
+    catalog.rooms={{"Bach","Bach"},{"Latour_3","Latour 3"},{"Lafite_1|2|3","Lafite 1|2|3"}};
+    auto coverageFor=[&](QString text) {
+        return OrderImport::matchCoverage(OrderImport::parse(text),catalog);
+    };
+    CHECK(coverageFor(example).buyouts.join(",")=="Legacy,Expansion");
+    CHECK(coverageFor("Venue: Wynn Convention & Meeting Space + Expansion").buyouts.join(",")=="Legacy,Expansion");
+    CHECK(coverageFor("Encore buyout").buyouts.join(",")=="Encore");
+    CHECK(coverageFor("Venue: Legacy + Expansion").buyouts.join(",")=="Legacy,Expansion");
+    CHECK(coverageFor("Install Info #10\nSample - AP Group: Bach: Staff Wi-Fi").groups.join(",")=="Bach");
+    CHECK(coverageFor("Notes: Room: Bach only").groups.join(",")=="Bach");
+    CHECK(coverageFor("Notes\nBach / Latour 3").groups.join(",")=="Bach,Latour_3");
+    CHECK(!coverageFor("Venue: Encore").matched());
+    CHECK(!coverageFor("Venue: Red Rock buyout").matched());
+    CHECK(!coverageFor("SSID: Bach Password: Encore buyout").matched());
+    CHECK(!coverageFor("Onsite Contact: Bach\nCSR: Encore buyout").matched());
+    const auto withNote=[&](QString note) {
+        return QString(example).replace("Notes\n","Notes\n"+note+"\n");
+    };
+    const auto single=coverageFor(withNote("AP Group: Bach"));
+    CHECK(single.groups.join(",")=="Bach" && single.buyouts.isEmpty());
+    CHECK(coverageFor(withNote("Rooms: Latour 3, Bach")).groups.join(",")=="Latour_3,Bach");
+    CHECK(coverageFor(withNote("Lafite_1|2|3")).groups.join(",")=="Lafite_1|2|3");
+    CHECK(!coverageFor(withNote("Room: Latour")).matched());
+    CHECK(!coverageFor(withNote("AP Groups: Bach, Missing")).matched());
+    CHECK(!coverageFor(withNote("Except Bach")).matched());
+    CHECK(!coverageFor(withNote("Limited to ballroom")).matched());
+    CHECK(!coverageFor(withNote("Bach, Missing")).matched());
+    CHECK(!coverageFor(withNote("Encore buyout")).matched());
+    CHECK(!coverageFor("AP group: default").matched());
+    catalog.rooms.insert("Duplicate","Bach");
+    CHECK(!coverageFor(withNote("Room: Bach")).matched());
+    catalog.rooms.remove("Duplicate");
+    auto uncertain=draft;
+    uncertain.venueUncertain=true;
+    CHECK(!OrderImport::matchCoverage(uncertain,catalog).matched());
+    if (app.arguments().contains("--ocr")) {
+        QImage input(1120,280,QImage::Format_RGB32);
+        input.fill(Qt::white);
+        QPainter painter(&input);
+        QFont font("Arial");
+        font.setPixelSize(20);
+        painter.setFont(font);
+        painter.drawText(input.rect().adjusted(25,20,-20,-20),Qt::AlignLeft|Qt::AlignTop,example);
+        painter.end();
+        OrderImport::Order recognized;
+        auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input);});
+        worker->start(); worker->wait(); delete worker;
+        CHECK(recognized.error.isEmpty() && !recognized.ssid.isEmpty() && recognized.password.size()>=8);
+        CHECK(!recognized.company.isEmpty() && !recognized.removal.isEmpty() && !recognized.devices.isEmpty());
+        if (recognized.venueUncertain)
+            CHECK(!OrderImport::matchCoverage(recognized,catalog).matched());
+        else
+            CHECK(OrderImport::matchCoverage(recognized,catalog).buyouts.join(",")=="Legacy,Expansion");
+        puts(recognized.venueUncertain?"PASS OCR, uncertain venue requires manual review.":"PASS OCR, Legacy and Expansion only.");
+    }
+    auto &w=window;
+    auto *site=tabs;
+    auto *output=out;
+    reset->click();
+    auto *import=w.findChild<QPushButton*>("importOrder");
+    CHECK(import && import->isVisible());
+    auto *legacy=w.findChild<QCheckBox*>("chk_wynn_legacy");
+    auto *expansion=w.findChild<QCheckBox*>("chk_wynn_exp");
+    auto *encore=w.findChild<QCheckBox*>("chk_encore_conv");
+    CHECK(legacy && expansion && encore);
+    auto tryImport=[&](bool apply,bool cisco,QString room=QString(),QString choice=QString()) {
+        bool ok=false;
+        QApplication::clipboard()->setText(room.isEmpty()?example:withNote("AP group: "+room));
+        QTimer::singleShot(0,&w,[&]{
+            auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+            if(!dialog) return;
+            auto *paste=dialog->findChild<QPushButton*>("pasteOrder");
+            auto *fill=dialog->findChild<QPushButton*>("applyOrder");
+            if(!paste || !fill) {dialog->reject();return;}
+            paste->click();
+            const auto *password=dialog->findChild<QLineEdit*>("importKey");
+            ok=fill->isEnabled() && password && password->echoMode()==QLineEdit::Password
+                && password->text()==draft.password && (bool(dialog->findChild<QLineEdit*>("importDate"))==cisco);
+            auto *combo=dialog->findChild<QComboBox*>("importCoverage");
+            ok=ok && combo;
+            if (ok && !choice.isEmpty()) {
+                combo->setCurrentIndex(combo->findData(choice));
+                ok=combo->currentIndex()>=0;
+            }
+            if (cisco && choice.isEmpty()) dialog->grab().save(room.isEmpty()?"import.png":"import-room.png");
+            if(apply && ok) fill->click(); else dialog->reject();
+        });
+        import->click();
+        QApplication::clipboard()->clear();
+        return ok;
+    };
+    encore->setChecked(true);
+    CHECK(tryImport(false,false) && ssid->text().isEmpty() && encore->isChecked());
+    auto hasGroups=[&](int count){return output->toPlainText().contains(QString("AP groups (%1)").arg(count));};
+    for (int index:{WynnEncore,Stations}) {
+        site->setCurrentIndex(index);
+        CHECK(tryImport(true,false) && ssid->text()==draft.ssid);
+        CHECK(w.findChild<QLineEdit*>("entry_psk")->text()==draft.password && !deploy->isEnabled());
+        if (index==WynnEncore) {
+            CHECK(legacy->isChecked() && expansion->isChecked() && !encore->isChecked() && hasGroups(59));
+            CHECK(tryImport(true,false,"Bach") && hasGroups(1) && output->toPlainText().contains("Bach"));
+            CHECK(!legacy->isChecked() && !expansion->isChecked() && !encore->isChecked());
+            CHECK(tryImport(true,false,"Missing","keep") && hasGroups(1));
+            CHECK(tryImport(true,false,"Missing") && hasGroups(0));
+        } else {
+            CHECK(hasGroups(0));
+            CHECK(tryImport(true,false,"DUR-Cactus") && hasGroups(1));
+            CHECK(tryImport(true,false,"Boardroom") && hasGroups(0));
+        }
+        QMetaObject::invokeMethod(&w,"on_btn_reset_clicked");
+    }
+    site->setCurrentIndex(WynnTowers);
+    CHECK(!import->isVisible());
+    mode->setCurrentIndex(1);
+    CHECK(import->isVisible() && tryImport(true,true));
+    CHECK(output->toPlainText().contains(draft.company) && output->toPlainText().contains(draft.removal)
+          && output->toPlainText().contains(draft.ssid) && !output->toPlainText().contains(draft.password));
+    CHECK(!deploy->isEnabled());
+    CHECK(hasGroups(59));
+    snap("order-cisco",860,560);
+    CHECK(tryImport(true,true,"Latour 3") && hasGroups(1));
+    CHECK(tryImport(true,true,{},"clear") && hasGroups(0));
+    QWizard wizard;
+    wizard.addPage(new WizardPage1);
+    wizard.addPage(new WizardPage2);
+    auto sitePage=new WizardPageSite(false);
+    wizard.addPage(sitePage);
+    CHECK(sitePage->findChild<QComboBox*>()->count()==2);
+    auto groupPage=new WizardPage4(data);
+    wizard.addPage(groupPage);
+    auto target=new WizardPageTarget(data);
+    wizard.addPage(target);
+    auto preview=new WizardPage5(groupPage,data);
+    wizard.addPage(preview);
+    wizard.setField("site",Stations); wizard.setField("ssid","Sample");
+    wizard.setField("auth","Open"); wizard.setField("vlan","123");
+    target->initializePage(); preview->initializePage();
+    CHECK(target->leIP->isReadOnly() && target->leIP->text()==data.stations.ip);
+    CHECK(matchesArubaTarget(preview->configPreview->toPlainText(),Stations,data));
+    printf("PASS %d checks for Towers, deployment review, site isolation, screenshot import and coverage.\n",checks);
+    return 0;
+}
