@@ -3,6 +3,7 @@
 #include "SuiteWorkflow.h"
 
 class QComboBox;
+class QButtonGroup;
 class QCheckBox;
 class QRadioButton;
 class QTreeWidget;
@@ -25,7 +26,13 @@ private:
     Rooms::Session server;
     QThread *task=nullptr;
     Rooms::RoomFilter roomSearch;
-    QComboBox *group,*security,*speed,*profile,*operation;
+    QComboBox *group,*security,*speed,*profile;
+    QButtonGroup *operations;
+    QWidget *actionBar;
+    QPushButton *quickActions;
+    QLabel *formTitle;
+    Rooms::Action currentAction() const;
+    void showActions();
     QCheckBox *hidden,*linkExisting,*useOrder;
     QRadioButton *closeOrder,*returnAPs,*detachWlan;
     QWidget *removeChoices;

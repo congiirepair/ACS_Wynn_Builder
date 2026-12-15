@@ -109,6 +109,28 @@ QPushButton#applySelection:enabled:focus, QPushButton#applyOrder:enabled:focus,
 QPushButton#readInventory:enabled:focus, QPushButton#reviewOrder:enabled:focus,
 QToolButton#removalDateButton:focus { border-color: #fff5df; }
 
+/* Room WiFi actions */
+QFrame#roomActions { background: #202226; border-bottom: 1px solid #44464b; }
+QFrame#roomActions QPushButton {
+    background: transparent; padding: 8px 10px; border: none;
+    border-bottom: 3px solid transparent; border-radius: 0;
+}
+QFrame#roomActions QPushButton:hover, QFrame#roomActions QPushButton:focus { background: #35383e; }
+QFrame#roomActions QPushButton:checked { color: #ebbd67; border-bottom-color: #ebbd67; }
+QFrame#roomActions QPushButton#removeTab { color: #ffb6ae; }
+QFrame#roomActions QPushButton#removeTab:checked { border-bottom-color: #ffb6ae; }
+QPushButton#quickActions { background: transparent; color: #ceced0; border-color: transparent; }
+QPushButton#quickActions:hover, QPushButton#quickActions:focus { background: #303237; color: #f4f3ed; }
+QDialog#roomActionPicker { background: #25272b; border: 1px solid #72757c; }
+QLineEdit#actionSearch { min-height: 29px; font-size: 16px; }
+QPushButton#actionResult {
+    text-align: left; padding: 7px 42px 7px 13px; min-height: 26px;
+    background: transparent; border: 1px solid transparent; font-size: 15px;
+}
+QPushButton#actionResult:hover { background: #3a3d43; }
+QPushButton#actionResult:checked { background: #ebbd67; color: #221b0e; }
+QLabel#actionNumber { color: #e0e1e3; border: 1px solid #83868d; border-radius: 4px; }
+
 /* Readout */
 QPlainTextEdit { font-family: "Satoshi"; font-size: 14px; }
 QPlainTextEdit#text_output { background: #181a1e; padding: 0; border: none; }

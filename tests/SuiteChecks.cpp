@@ -611,7 +611,21 @@ int main(int argc,char** argv) {
     auto *table=w.findChild<QTreeWidget*>("roomList");
     auto *query=w.findChild<QLineEdit*>("roomSearch");
     auto *cust=w.findChild<QLineEdit*>("orderCustomer");
-    auto *op=w.findChild<QComboBox*>("roomAction");
+    auto *op=w.findChild<QButtonGroup*>("roomActionsGroup");
+    auto *actions=w.findChild<QPushButton*>("quickActions");
+    CHECK(op && actions && !actions->isVisible() && !w.findChild<QComboBox*>("roomAction"));
+    auto availableTabs=[&] {
+        QStringList names;
+        for (auto *t:op->buttons()) if (t->isVisible()) names<<t->text();
+        return names;
+    };
+    auto tab=[&](Action action){return op->button(int(action));};
+    auto keyEvent=[](QWidget *widget,Qt::Key key,Qt::KeyboardModifiers modifiers=Qt::NoModifier){
+        QKeyEvent press(QEvent::KeyPress,key,modifiers);
+        QApplication::sendEvent(widget,&press);
+        QKeyEvent release(QEvent::KeyRelease,key,modifiers);
+        QApplication::sendEvent(widget,&release);
+    };
     auto *review=w.findChild<QPushButton*>("reviewOrder");
     auto *groups=w.findChild<QComboBox*>("roomGroup");
     auto *read=w.findChild<QPushButton*>("readInventory");
@@ -640,6 +654,50 @@ int main(int argc,char** argv) {
     password->setText("fixture-only");
     read->click(); app.processEvents();
     CHECK(roomHeader->isVisible() && !signInError->isVisible());
+    CHECK(!actions->isVisible() && availableTabs().isEmpty());
+    auto palette=[&](const QString &term,Qt::Key key,int expected,bool shortcut=false) {
+        bool ok=false;
+        if (shortcut) {
+            // Deliver the focus return from the previous modal before sending another shortcut.
+            room->activateWindow();
+            query->setFocus();
+            app.processEvents();
+            if (app.focusWidget()!=query) return false;
+        }
+        QObject lifetime;
+        QTimer::singleShot(0,&lifetime,[&]{
+            auto *dlg=qobject_cast<QDialog*>(app.activeModalWidget());
+            if (!dlg || dlg->objectName()!="roomActionPicker") return;
+            auto *input=dlg->findChild<QLineEdit*>("actionSearch");
+            if (!input) { dlg->reject(); return; }
+            const auto entries=dlg->findChildren<QPushButton*>("actionResult");
+            QStringList choices;
+            for (auto *item:entries) choices<<item->text();
+            ok=choices==availableTabs();
+            input->setText(term);
+            int shown=0;
+            for (auto *item:entries) if (item->isVisible()) ++shown;
+            ok=ok && shown==expected;
+            if (shortcut) {
+                dlg->grab().save("actionPicker.png");
+                for (auto *entry:entries)
+                    ok=ok && (entry->isChecked()==(entry->text()==op->checkedButton()->text()));
+            }
+            if (!shown) {
+                keyEvent(input,Qt::Key_Return);
+                ok=ok && dlg->isVisible();
+            }
+            if (key==Qt::Key_Down || key==Qt::Key_Up) {
+                keyEvent(input,key);
+                keyEvent(input,Qt::Key_Return);
+            } else keyEvent(input,key);
+            if (dlg->isVisible()) { ok=false; dlg->reject(); }
+        });
+        if (shortcut) {
+            keyEvent(query,Qt::Key_K,Qt::ControlModifier);
+        } else actions->click();
+        return ok;
+    };
     CHECK(inventoryAttempts==2 && user->text().isEmpty() && password->text().isEmpty() && !user->isVisible());
     CHECK(table->isVisible() && table->topLevelItemCount()==0 && query->text().isEmpty());
     auto find=[&](QString rooms) {query->setText(rooms);query->returnPressed();app.processEvents();};
@@ -664,9 +722,10 @@ int main(int argc,char** argv) {
     CHECK(table->topLevelItemCount()==3 && groups->currentData().toString()==sources().key("WC"));
     find("205"); CHECK(groups->currentIndex()==0 && !review->isEnabled());
     find("60601"); CHECK(table->topLevelItemCount()==2 && !(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
-    CHECK(op->count()==2 && op->currentData().toInt()==int(Action::Add));
-    CHECK(op->itemText(0)=="Add WLAN to DigiValet-Villa-RM-60601" && op->itemText(1)=="Remove");
-    CHECK(op->findData(int(Action::Deploy))==-1);
+    CHECK(availableTabs().size()==2 && op->checkedId()==int(Action::Add));
+    CHECK(availableTabs().first()=="Add WLAN to DigiValet-Villa-RM-60601" && availableTabs().last()=="Remove");
+    CHECK(palette("Provision",Qt::Key_Escape,0) && op->checkedId()==int(Action::Add));
+    CHECK(!tab(Action::Deploy)->isVisible());
     snap("digi",860,560);
     find("601-603");
     cust->setText("Summit");
@@ -696,8 +755,9 @@ int main(int argc,char** argv) {
         app.processEvents();
         return opened;
     };
-    CHECK(op->count()==1 && op->currentData().toInt()==int(Action::Deploy));
-    CHECK(op->currentText()=="Create group + Customer WLAN + Move AP");
+    CHECK(availableTabs().size()==1 && op->checkedId()==int(Action::Deploy));
+    CHECK(availableTabs().first()=="Provision");
+    CHECK(palette("move",Qt::Key_Return,1) && cust->text()=="Summit");
     query->setText("601");
     CHECK(groups->currentIndex()==0 && !review->isEnabled());
     groups->setCurrentIndex(groups->findData(sources().key("WC")));
@@ -718,7 +778,7 @@ int main(int argc,char** argv) {
     w.findChild<QLineEdit*>("orderVlan")->setText("205");
     w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
     snap("order"); snap("small",860,560);
-    CHECK(op->width()>op->fontMetrics().horizontalAdvance(op->currentText())+36);
+    CHECK(tab(Action::Deploy)->width()>tab(Action::Deploy)->fontMetrics().horizontalAdvance("Provision")+18);
     snap("move");
     CHECK(apply(false) && groups->currentData().toString()==sources().key("WC") && groups->findData("ACS_Summit_WC")==-1);
     CHECK(apply(true) && groups->currentData().toString()=="ACS_Summit_WC");
@@ -735,12 +795,13 @@ int main(int argc,char** argv) {
     });
     w.findChild<QPushButton*>("manageOrders")->click();
     CHECK(listed);
-    CHECK(op->count()==2 && op->itemText(0)=="Add WLAN to ACS_Summit_WC" && op->itemText(1)=="Remove");
+    CHECK(availableTabs().size()==2 && availableTabs().first()=="Add WLAN to ACS_Summit_WC" && availableTabs().last()=="Remove");
+    CHECK(palette("restore",Qt::Key_Return,1) && op->checkedId()==int(Action::Cleanup));
     auto *restoreChoice=w.findChild<QRadioButton*>("returnAPs");
     auto *detachChoice=w.findChild<QRadioButton*>("detachWlan");
     auto *closeChoice=w.findChild<QRadioButton*>("closeOrder");
     CHECK(restoreChoice && detachChoice && closeChoice);
-    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    tab(Action::Cleanup)->click();
     CHECK(!review->isEnabled() && !closeChoice->isChecked() && !restoreChoice->isChecked() && !detachChoice->isChecked());
     closeChoice->click();
     CHECK(!review->isEnabled()); // The result is filtered by a room search.
@@ -753,13 +814,13 @@ int main(int argc,char** argv) {
     CHECK(!review->isEnabled()); // The restored rooms no longer belong to this group.
     query->clear();
     groups->setCurrentIndex(groups->findData("ACS_Summit_WC"));
-    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    tab(Action::Cleanup)->click();
     detachChoice->click();
     auto *profiles=w.findChild<QComboBox*>("roomProfiles");
     CHECK(profiles && profiles->count()==2);
     profiles->setCurrentIndex(1);
     CHECK(apply(true));
-    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    tab(Action::Cleanup)->click();
     CHECK(!review->isEnabled() && !closeChoice->isChecked());
     closeChoice->click();
     CHECK(apply(true) && groups->findData("ACS_Summit_WC")==-1);
@@ -774,28 +835,38 @@ int main(int argc,char** argv) {
     for (int i=0;i<table->topLevelItemCount();++i)
         CHECK(table->topLevelItem(i)->text(2)==officeGroup && table->topLevelItem(i)->checkState(0)!=Qt::Checked);
     CHECK(groups->currentData().toString()==officeGroup && table->topLevelItemCount()==3);
-    CHECK(op->currentData().toInt()==int(Action::OfficeAdd) && !cust->isVisible());
+    CHECK(op->checkedId()==int(Action::OfficeAdd) && !cust->isVisible());
+    room->activateWindow(); app.processEvents();
+    CHECK(palette("",Qt::Key_Down,3,true) && op->checkedId()==int(Action::Deploy));
+    CHECK(palette("",Qt::Key_Return,3,true) && op->checkedId()==int(Action::Deploy));
+    CHECK(palette("",Qt::Key_3,3) && op->checkedId()==int(Action::DirectDetach));
+    CHECK(!review->isEnabled() && !closeChoice->isVisible());
+    CHECK(palette("",Qt::Key_1,3) && op->checkedId()==int(Action::OfficeAdd));
+    CHECK(palette("provision",Qt::Key_Return,1) && op->checkedId()==int(Action::Deploy));
+    CHECK(palette("",Qt::Key_Up,3) && op->checkedId()==int(Action::OfficeAdd));
     auto enter=[&](QString ssid) {
         w.findChild<QLineEdit*>("orderSSID")->setText(ssid);
         w.findChild<QLineEdit*>("orderVlan")->setText("205");
         w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
     };
     enter("Office First"); snap("office");
+    CHECK(palette("create",Qt::Key_Escape,1) && op->checkedId()==int(Action::OfficeAdd));
+    CHECK(w.findChild<QLineEdit*>("orderSSID")->text()=="Office First" &&
+          w.findChild<QLineEdit*>("orderKey")->text()=="sampleOnly");
     CHECK(apply(true) && groups->currentData().toString()==officeGroup);
     enter("Office Second"); CHECK(apply(true));
-    CHECK(op->count()==3 && op->itemText(0)=="Add WLAN to ACS_Office" &&
-        op->itemText(1)=="Create group + Customer WLAN + Move AP" && op->itemText(2)=="Remove");
-    op->setCurrentIndex(2);
+    CHECK(availableTabs()==QStringList({"Add WLAN to ACS_Office","Provision","Remove"}));
+    tab(Action::DirectDetach)->click();
     auto *typed=w.findChild<QLineEdit*>("detachName");
     CHECK(typed && typed->isVisible() && !review->isEnabled() && !closeChoice->isVisible());
     typed->setText("Office Second");
     CHECK(apply(false));
     CHECK(apply(true));
     CHECK(groups->currentData().toString()==officeGroup && table->topLevelItemCount()==3);
-    op->setCurrentIndex(op->findData(int(Action::Deploy)));
+    tab(Action::Deploy)->click();
     CHECK(cust->isVisible());
     cust->setText("Summit"); enter("Summit Guest 2"); snap("officeOrder"); snap("officeSmall",860,560);
-    CHECK(op->findData(int(Action::Move))==-1);
+    CHECK(!tab(Action::Move));
     CHECK(!all->isVisible() && !review->isEnabled());
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     table->topLevelItem(1)->setCheckState(0,Qt::Checked);
@@ -804,11 +875,11 @@ int main(int argc,char** argv) {
     CHECK(apply(false) && groups->findData("ACS_Summit_OF")==-1);
     CHECK(apply(true) && groups->currentData().toString()=="ACS_Summit_OF");
     CHECK(table->topLevelItemCount()==1 && table->topLevelItem(0)->text(1)=="LAB-OFFICE-02");
-    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    tab(Action::Cleanup)->click();
     CHECK(restoreChoice->isVisible()); restoreChoice->click();
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     CHECK(apply(true) && groups->currentData().toString()==officeGroup);
-    op->setCurrentIndex(op->findData(int(Action::Deploy)));
+    tab(Action::Deploy)->click();
     cust->setText("Summit");
     auto *reuse=w.findChild<QCheckBox*>("useExistingOrder");
     CHECK(reuse && reuse->isVisible() && !reuse->isChecked());
@@ -816,7 +887,7 @@ int main(int argc,char** argv) {
     CHECK(!review->isEnabled());
     reuse->click();
     CHECK(apply(true));
-    op->setCurrentIndex(op->findData(int(Action::Cleanup)));
+    tab(Action::Cleanup)->click();
     CHECK(!review->isEnabled() && !closeChoice->isChecked() && !restoreChoice->isChecked() && !detachChoice->isChecked());
     snap("removeChoice");
     closeChoice->click();

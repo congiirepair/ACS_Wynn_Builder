@@ -24,6 +24,153 @@ void input(QGridLayout *grid,int row,int column,QString title,QWidget *field) {
     grid->addWidget(l,row,column);
     grid->addWidget(field,row+1,column);
 }
+
+// Keep the three symbols legible on both graphite and amber backgrounds.
+QIcon actionIcon(Action action,bool picker=false) {
+    const bool remove=action==Action::Cleanup || action==Action::DirectDetach;
+    QIcon icon;
+    for (auto state:{QIcon::Off,QIcon::On}) {
+        QPixmap pm(50,40);
+        pm.fill(Qt::transparent);
+        QPainter pen(&pm);
+        pen.setRenderHint(QPainter::Antialiasing);
+        pen.scale(40./24,40./24);
+        pen.setPen(QPen(QColor(picker && state==QIcon::On?"#271d0d":remove?"#ffb6ae":state==QIcon::On?"#ebbd67":"#e0e1e3"),
+                        1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if (remove) {
+            pen.drawLine(3,6,21,6);
+            pen.drawPolyline(QPolygonF{{9,5},{9,3},{15,3},{15,5}});
+            pen.drawPolyline(QPolygonF{{6,6},{7,21},{17,21},{18,6}});
+            pen.drawLine(10,10,10,17); pen.drawLine(14,10,14,17);
+        } else if (action==Action::Deploy) {
+            pen.drawRoundedRect(QRectF(2,3,7,7),1.5,1.5);
+            pen.drawRoundedRect(QRectF(15,14,7,7),1.5,1.5);
+            pen.drawPolyline(QPolygonF{{13,6},{19,6},{19,11}});
+            pen.drawPolyline(QPolygonF{{16,8},{19,11},{22,8}});
+            pen.drawPolyline(QPolygonF{{5,14},{5,18},{11,18}});
+        } else {
+            QPainterPath path;
+            path.moveTo(2,8); path.quadTo(11,0,21,7);
+            path.moveTo(5,12); path.quadTo(11,7,16,9);
+            path.moveTo(9,16); path.quadTo(11,14,14,15);
+            pen.drawPath(path); pen.drawPoint(11,20);
+            pen.drawLine(19,12,19,20); pen.drawLine(15,16,23,16);
+        }
+        pen.end();
+        pm.setDevicePixelRatio(2);
+        icon.addPixmap(pm,QIcon::Normal,state);
+    }
+    return icon;
+}
+
+class ActionPicker final : public QDialog {
+    QLineEdit *filter;
+    QLabel *empty;
+    QList<QPushButton*> rows, matches;
+    int index=0, initial=0;
+
+    void highlight(int next) {
+        if (matches.isEmpty()) return;
+        index=(next+matches.size())%matches.size();
+        for (auto *row:rows) {
+            const bool active=row==matches.at(index);
+            row->setChecked(active);
+            row->findChild<QLabel*>("actionNumber")->setStyleSheet(active
+                ?"color: #221b0e; border-color: #907142;"
+                :"color: #e0e1e3; border-color: #83868d;");
+        }
+    }
+    void search(const QString &text) {
+        matches.clear();
+        for (auto *row:rows) {
+            const bool found=row->property("terms").toString().contains(text.trimmed(),Qt::CaseInsensitive);
+            row->setVisible(found);
+            row->findChild<QLabel*>("actionNumber")->setVisible(text.isEmpty());
+            if (found) matches<<row;
+        }
+        empty->setVisible(matches.isEmpty());
+        highlight(text.isEmpty()?initial:0);
+    }
+    bool eventFilter(QObject *obj,QEvent *event) override {
+        if (obj==filter && event->type()==QEvent::KeyPress) {
+            auto *key=static_cast<QKeyEvent*>(event);
+            if (key->modifiers()==Qt::NoModifier) {
+                const int k=key->key();
+                if (k==Qt::Key_Up || k==Qt::Key_Down) {
+                    highlight(index+(k==Qt::Key_Up?-1:1));
+                    return true;
+                }
+                const int number=k-Qt::Key_1;
+                if (filter->text().isEmpty() && number>=0 && number<matches.size()) {
+                    matches.at(number)->click();
+                    return true;
+                }
+            }
+        }
+        return QDialog::eventFilter(obj,event);
+    }
+public:
+    int choice=-1;
+    ActionPicker(QWidget *parent,const QString &group,const QButtonGroup *tabs)
+        :QDialog(parent,Qt::Dialog|Qt::FramelessWindowHint) {
+        setObjectName("roomActionPicker");
+        setWindowTitle("Room WiFi actions");
+        setFixedWidth(500);
+        auto *layout=new QVBoxLayout(this);
+        layout->setContentsMargins(14,14,14,14);
+        layout->setSpacing(6);
+        auto *top=new QHBoxLayout;
+        filter=field("actionSearch","Find an action");
+        filter->setAccessibleName("Find an action");
+        filter->installEventFilter(this);
+        auto *close=new QPushButton("Esc");
+        close->setAccessibleName("Close action menu");
+        close->setAutoDefault(false);
+        connect(close,&QPushButton::clicked,this,&QDialog::reject);
+        top->addWidget(filter,1);
+        top->addWidget(close);
+        layout->addLayout(top);
+        auto *source=label(group,"panelTitle");
+        source->setMargin(6);
+        layout->addWidget(source);
+        for (auto *tab:tabs->buttons()) {
+            if (tab->isHidden() || !tab->isEnabled()) continue;
+            const int id=tabs->id(tab);
+            auto *row=new QPushButton(actionIcon(Action(id),true),tab->text());
+            row->setObjectName("actionResult");
+            row->setCheckable(true);
+            row->setAutoDefault(false);
+            row->setFocusPolicy(Qt::NoFocus);
+            row->setIconSize(QSize(25,20));
+            const auto aliases=id==int(Action::Deploy)?" create group customer WLAN move AP":
+                id==int(Action::Cleanup)?" restore delete detach cleanup":
+                id==int(Action::DirectDetach)?" detach":" add SSID";
+            row->setProperty("terms",tab->text()+aliases);
+            if (tab->isChecked()) initial=rows.size();
+            rows<<row;
+            auto *key=label(QString::number(rows.size()),"actionNumber");
+            key->setParent(row);
+            key->setGeometry(432,9,25,24);
+            key->setAlignment(Qt::AlignCenter);
+            key->setAttribute(Qt::WA_TransparentForMouseEvents);
+            connect(row,&QPushButton::clicked,this,[this,id]{choice=id;accept();});
+            layout->addWidget(row);
+        }
+        empty=label("No matching actions","secondary");
+        layout->addWidget(empty);
+        layout->addStretch();
+        auto *help=label("↑ ↓   Navigate        Enter   Select        Esc   Close","secondary");
+        help->setMargin(6);
+        layout->addWidget(help);
+        connect(filter,&QLineEdit::textChanged,this,[this](const QString &text){search(text);});
+        connect(filter,&QLineEdit::returnPressed,this,[this]{
+            if (!matches.isEmpty()) matches.at(index)->click();
+        });
+        search({});
+        setFixedHeight(161+rows.size()*50);
+        filter->setFocus();
+    }
+};
 }
 
 namespace {
@@ -82,7 +229,14 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     orders->setObjectName("manageOrders");
     refreshButton=new QPushButton("Refresh inventory");
     connect(refreshButton,&QPushButton::clicked,this,[this]{run(false);});
-    bar->addWidget(orders); bar->addWidget(refreshButton);
+    quickActions=new QPushButton("Actions   Ctrl+K");
+    quickActions->setObjectName("quickActions");
+    quickActions->setAutoDefault(false);
+    bar->addWidget(quickActions); bar->addWidget(orders); bar->addWidget(refreshButton);
+    auto *shortcut=new QShortcut(QKeySequence("Ctrl+K"),this);
+    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(shortcut,&QShortcut::activated,this,[this]{showActions();});
+    connect(quickActions,&QPushButton::clicked,this,[this]{showActions();});
     connect(orders,&QPushButton::clicked,this,[this]{manageOrders();});
     root->addWidget(header);
     emptyState=new QWidget;
@@ -137,7 +291,34 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     });
     root->addWidget(emptyState,1);
     editor=new QWidget;
-    auto *columns=new QHBoxLayout(editor);
+    auto *workspace=new QVBoxLayout(editor);
+    workspace->setContentsMargins(0,0,0,0); workspace->setSpacing(0);
+    actionBar=new QFrame;
+    actionBar->setObjectName("roomActions");
+    auto *tabs=new QHBoxLayout(actionBar);
+    tabs->setContentsMargins(14,0,14,0); tabs->setSpacing(12);
+    operations=new QButtonGroup(this);
+    operations->setObjectName("roomActionsGroup");
+    auto tab=[&](Action action,const QString &text,bool removal=false) {
+        auto *button=new QPushButton(text);
+        button->setCheckable(true);
+        button->setAutoDefault(false);
+        button->setObjectName(removal?"removeTab":"actionTab");
+        button->setIcon(actionIcon(action));
+        button->setIconSize(QSize(24,19));
+        tabs->addWidget(button);
+        operations->addButton(button,int(action));
+    };
+    tab(Action::OfficeAdd,"Add WLAN to "+officeGroup);
+    tab(Action::Add,"Add WLAN");
+    tab(Action::Deploy,"Provision");
+    operations->button(int(Action::Deploy))->setToolTip("Create the group and customer WLAN, then move the checked APs.");
+    tabs->addStretch();
+    tab(Action::Cleanup,"Remove",true);
+    tab(Action::DirectDetach,"Remove",true);
+    workspace->addWidget(actionBar);
+    auto *columns=new QHBoxLayout;
+    workspace->addLayout(columns,1);
     columns->setContentsMargins(0,0,0,0); columns->setSpacing(0);
     root->addWidget(editor,1);
     auto *left=new QVBoxLayout;
@@ -195,20 +376,17 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     scroll->setObjectName("orderScroll"); scroll->setWidgetResizable(true);
     form=new QWidget; form->setObjectName("orderForm");
     auto *details=new QVBoxLayout(form); details->setContentsMargins(18,10,18,2); details->setSpacing(6);
-    details->addWidget(label("Action","panelTitle"));
+    formTitle=label("Choose an AP group","panelTitle");
+    details->addWidget(formTitle);
     customer=field("orderCustomer","1–16 letters, digits or hyphens");
     customer->setAccessibleName("Customer Name");
     customer->setToolTip("Use a short customer name to create the group name.");
     details->addWidget(customer);
     target=label("","location"); target->setWordWrap(true);
     details->addWidget(target);
-    operation=new QComboBox; operation->setObjectName("roomAction");
-    operation->setAccessibleName("Action");
-    operation->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    details->insertWidget(1,operation);
     codeLabel=label("Customer Name");
     codeLabel->setBuddy(customer);
-    details->insertWidget(2,codeLabel);
+    details->insertWidget(1,codeLabel);
     useOrder=new QCheckBox("Use existing group and WLANs");
     useOrder->setObjectName("useExistingOrder");
     details->addWidget(useOrder);
@@ -301,7 +479,9 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         useOrder->setChecked(false);
         describe();
     });
-    connect(operation,&QComboBox::currentIndexChanged,this,[this]{
+    connect(operations,&QButtonGroup::idToggled,this,[this,scroll](int,bool active){
+        if (!active) return;
+        scroll->verticalScrollBar()->setValue(0);
         key->clear(); ssid->clear(); vlan->clear(); detachName->clear();
         linkExisting->setChecked(false); useOrder->setChecked(false);
         clearRemovalChoice();
@@ -488,7 +668,7 @@ Request RoomPanel::request() const {
     Request r;
     r.source=group->currentData().toString();
     r.customer=customer->text().trimmed();
-    r.action=Action(operation->currentData().toInt());
+    r.action=currentAction();
     if (r.action==Action::Deploy && useOrder->isChecked() && state.groups.contains(destination(r)))
         r.action=Action::Move;
     if (r.action==Action::Add && linkExisting->isChecked()) r.action=Action::Link;
@@ -519,23 +699,45 @@ void RoomPanel::clearRemovalChoice() {
     }
 }
 
+Action RoomPanel::currentAction() const {
+    auto *active=operations->checkedButton();
+    return active && !active->isHidden()?Action(operations->checkedId()):Action::Choose;
+}
+
+void RoomPanel::showActions() {
+    if (task || !state.ready() || !quickActions->isEnabled() || currentAction()==Action::Choose) return;
+    if (auto *modal=QApplication::activeModalWidget(); modal && modal!=window()) return;
+    const auto source=group->currentData().toString();
+    ActionPicker picker(this,source,operations);
+    if (picker.exec()!=QDialog::Accepted || task || source!=group->currentData().toString()) return;
+    auto *tab=operations->button(picker.choice);
+    if (tab && tab->isVisible() && tab->isEnabled()) tab->setChecked(true);
+}
+
 void RoomPanel::options() {
-    QSignalBlocker block(operation), linkBlock(linkExisting), reuseBlock(useOrder), nameBlock(detachName);
+    QSignalBlocker block(operations), linkBlock(linkExisting), reuseBlock(useOrder), nameBlock(detachName);
     const auto src=group->currentData().toString();
     const bool managed=!original(src).isEmpty();
     const bool direct=digi(src) || src==officeGroup;
-    operation->clear(); profile->clear();
+    profile->clear();
     linkExisting->setChecked(false);
     useOrder->setChecked(false);
     clearRemovalChoice();
     detachName->clear();
-    if (direct || managed)
-        operation->addItem("Add WLAN to "+src,int(src==officeGroup?Action::OfficeAdd:Action::Add));
-    if (sources().contains(src))
-        operation->addItem("Create group + Customer WLAN + Move AP",int(Action::Deploy));
-    if (direct || managed) operation->addItem("Remove",int(managed?Action::Cleanup:Action::DirectDetach));
-    if (!operation->count()) operation->addItem("Choose an AP group first",int(Action::Choose));
-    operation->setEnabled(!src.isEmpty());
+    operations->button(int(Action::OfficeAdd))->setVisible(src==officeGroup);
+    auto *add=operations->button(int(Action::Add));
+    add->setVisible(digi(src) || managed);
+    add->setText("Add WLAN to "+src);
+    operations->button(int(Action::Deploy))->setVisible(sources().contains(src));
+    operations->button(int(Action::Cleanup))->setVisible(managed);
+    operations->button(int(Action::DirectDetach))->setVisible(direct);
+    const bool available=managed || direct || sources().contains(src);
+    actionBar->setVisible(available);
+    quickActions->setVisible(available);
+    if (available) {
+        const auto first=src==officeGroup?Action::OfficeAdd:managed || direct?Action::Add:Action::Deploy;
+        operations->button(int(first))->setChecked(true);
+    }
     describe();
 }
 
@@ -549,13 +751,16 @@ void RoomPanel::describe() {
     const bool officeAdd=r.action==Action::OfficeAdd;
     const bool cleanup=r.action==Action::Cleanup;
     const bool detach=r.action==Action::DirectDetach;
-    operation->setToolTip(operation->currentText());
-    const bool create=operation->currentData().toInt()==int(Action::Deploy);
+    const auto action=currentAction();
+    const bool create=action==Action::Deploy;
+    formTitle->setText(action==Action::Choose?"Choose an AP group":
+        create?(prepare?"Provision":"Move APs"):action==Action::Cleanup?"Remove":
+        detach?"Detach WLAN":"Add WLAN");
     const bool existing=create && state.groups.contains(dest);
     codeLabel->setVisible(create); customer->setVisible(create);
     useOrder->setVisible(existing);
-    linkExisting->setVisible(operation->currentData().toInt()==int(Action::Add));
-    removeChoices->setVisible(operation->currentData().toInt()==int(Action::Cleanup));
+    linkExisting->setVisible(action==Action::Add);
+    removeChoices->setVisible(action==Action::Cleanup);
     detachName->setVisible(detach);
     {
         QSignalBlocker guard(table);
@@ -699,7 +904,9 @@ void RoomPanel::describe() {
     review->setEnabled(available && !dest.isEmpty() && (!moving || n>0) &&
         (!detach || !r.profile.isEmpty()) && !(existing && prepare));
     form->setEnabled(available || r.source.isEmpty());
-    const auto verb=QMap<Action,QString>{{Action::Deploy,"group, WLAN and AP move"},{Action::DirectDetach,"WLAN removal"},{Action::OfficeAdd,"office WLAN"},
+    actionBar->setEnabled(available);
+    quickActions->setEnabled(available);
+    const auto verb=QMap<Action,QString>{{Action::Deploy,"changes"},{Action::DirectDetach,"WLAN removal"},{Action::OfficeAdd,"office WLAN"},
         {Action::Create,"group creation"},{Action::Add,"new WLAN"},
         {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Cleanup,"cleanup"},
         {Action::Move,"AP move"},{Action::Restore,"AP restore"}}.value(r.action);
@@ -902,6 +1109,7 @@ void RoomPanel::startOperation(const Session &login,bool write,Request r) {
     auto result=std::make_shared<Result>();
     emptyState->setEnabled(false);
     emptyDetails->setStyleSheet({});
+    quickActions->setEnabled(false);
     read->setEnabled(false); refreshButton->setEnabled(false); orders->setEnabled(false); editor->setEnabled(false);
     emptyTitle->setText("Reading Wynn Towers inventory…");
     emptyDetails->hide();
