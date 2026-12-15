@@ -513,7 +513,11 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
+#ifdef ACS_ROOM_TESTING
+    const QString CURRENT_VERSION = "2.5.9-testing.1";
+#else
     const QString CURRENT_VERSION = "2.5.8";
+#endif
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);

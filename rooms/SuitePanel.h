@@ -1,0 +1,47 @@
+#pragma once
+#include <QWidget>
+#include "SuiteWorkflow.h"
+
+class QComboBox;
+class QCheckBox;
+class QTreeWidget;
+class QLineEdit;
+class QLabel;
+class QPushButton;
+class QThread;
+
+void showRoomSuite(QWidget *parent,const QString &host,const QString &node);
+
+class RoomPanel final : public QWidget {
+public:
+    RoomPanel(QString host,QString node,QWidget *parent);
+    ~RoomPanel() override;
+    void focusSearch();
+    bool working() const { return task!=nullptr; }
+private:
+    Rooms::Snapshot state;
+    Rooms::Session server;
+    QThread *task=nullptr;
+    bool demo=true;
+    QStringList found;
+    QComboBox *group,*security,*speed,*profile,*operation;
+    QCheckBox *hidden;
+    QTreeWidget *table;
+    QLineEdit *query,*customer,*ssid,*key,*vlan;
+    QPushButton *read,*reset,*review,*selectAll;
+    QMap<QString,QString> observed;
+    QLabel *assignment;
+    QLabel *mode,*message,*count,*target,*inventory,*matches,*context;
+    QWidget *editor,*form,*buttons,*networks;
+    void setMessage(const QString &,bool error=false);
+    void populate(QString selected={});
+    void search();
+    void display();
+    void describe();
+    void options();
+    void preview();
+    void manageOrders();
+    void afterChange(const Rooms::Request &r, const Rooms::Plan &p);
+    void run(bool write,Rooms::Request request={});
+    Rooms::Request request() const;
+};

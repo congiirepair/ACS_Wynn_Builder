@@ -1,4 +1,7 @@
 #include "ACS_Wynn_Builder.h"
+#ifdef ACS_ROOM_TESTING
+#include "rooms/SuitePanel.h"
+#endif
 #ifdef ACS_ROOM_WORKFLOW
 #include "RoomWorkflow.h"
 #include "RoomPanel.h"
@@ -3978,6 +3981,26 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto *importOrder=new QPushButton("Import order",toolbar);
     importOrder->setObjectName("importOrder");
     importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
+#ifdef ACS_ROOM_TESTING
+    auto *roomButton=new QPushButton("Room WiFi",toolbar);
+    roomButton->setObjectName("roomWifiButton");
+    roomButton->setToolTip("Look up rooms, review WLANs and move or restore checked access points.");
+    toolbarLayout->addWidget(roomButton);
+    auto roomVisibility=[this,roomButton] {
+        roomButton->setVisible(modeTabs->currentIndex()==0 && ui->siteTabs->currentIndex()==WynnTowers);
+    };
+    connect(modeTabs,&QTabBar::currentChanged,this,roomVisibility);
+    connect(ui->siteTabs,&QTabWidget::currentChanged,this,roomVisibility);
+    roomVisibility();
+    connect(roomButton,&QPushButton::clicked,this,[this]{
+        if (controllerTrustThread || pendingPersistentDeploy || ui->btn_deploy->text()=="Deploying...") {
+            statusBar()->showMessage("Wait for the active deployment to finish.",5000);
+            return;
+        }
+        showRoomSuite(this,apData.towers.ip,apData.towers.path);
+        updateLivePreview();
+    });
+#endif
     toolbarLayout->addWidget(importOrder);
     const auto openOrder=[this](const QImage &screenshot){
         const bool cisco=modeTabs->currentIndex()==1;
@@ -4658,7 +4681,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     // Launch-time check. It installs a newer stable release on its own, so every
     // installed copy converges without anyone pressing UPDATE APP. Delayed so the
     // window is on screen and the status line is readable when it fires.
-#ifndef ACS_QA_BUILD
+#if !defined(ACS_QA_BUILD) && !defined(ACS_ROOM_TESTING)
     QTimer::singleShot(1200, this, [this]() { checkForUpdates(false, false, true); });
 #endif
 }

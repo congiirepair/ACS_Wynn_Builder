@@ -1,0 +1,406 @@
+#include "SuiteWorkflow.h"
+#include "ACS_Wynn_Builder.h"
+#include <algorithm>
+
+namespace Rooms {
+const QMap<QString,QString>& sources() {
+    static const QMap<QString,QString> data{
+        {"Wynn-Catwalk-Wireless","WC"}, {"Wynn-Roof-Wireless-30Up","WR"},
+        {"Encore-Catwalk-Wireless","EC"}, {"Encore-Roof-Wireless-30Up","ER"},
+        {"Fairway-Villa-Wireless","FV"}};
+    return data;
+}
+
+const QStringList& roles() {
+    static const QStringList choices{"10Mbps-Per-User","25Mbps-Per-User","50Mbps-Per-User","100Mbps-Per-User"};
+    return choices;
+}
+
+static bool safeName(const QString &s) {
+    static const QRegularExpression rx(R"(^[A-Za-z0-9_.][A-Za-z0-9_. -]{0,95}\z)");
+    return rx.match(s).hasMatch() && s.trimmed()==s;
+}
+
+static bool customerValid(const QString &s) {
+    static const QRegularExpression rx(R"(^[A-Za-z0-9][A-Za-z0-9-]{0,15}\z)");
+    return rx.match(s).hasMatch();
+}
+
+bool digi(const QString &group) {
+    return group.contains("DigiValet",Qt::CaseInsensitive);
+}
+
+QString customerFor(const QString &group) {
+    const QString id = group.section('_',1,1);
+    return group.startsWith("ACS_") && group.count('_')==2 && customerValid(id)
+        && sources().values().contains(group.section('_',2)) && !digi(group) ? id : QString();
+}
+
+QString original(const QString &group) {
+    return customerFor(group).isEmpty() ? QString() : sources().key(group.section('_',2));
+}
+
+QString destination(const Request &r) {
+    if (digi(r.source) || !original(r.source).isEmpty()) return r.source;
+    if (!sources().contains(r.source) || !customerValid(r.customer)) return {};
+    const auto name = "ACS_" + r.customer + "_" + sources().value(r.source);
+    return digi(name) ? QString() : name;
+}
+
+QString roomNumber(QString name) {
+    // Keep the property prefix. Strip only leading zero padding, never the leading 6.
+    static const QRegularExpression token(R"((?:^|[-_])(?:RM-?|VILLA-)([0-9]{3,5})[A-Z]?(?=$|[-_]))",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression villa(R"(^[A-Z]{3}-(88[0-9]{2})[A-Z]?(?:-|$))",QRegularExpression::CaseInsensitiveOption);
+    auto match=token.match(name);
+    if (!match.hasMatch()) match=villa.match(name);
+    if (!match.hasMatch() || token.match(name,match.capturedEnd()).hasMatch()) return {};
+    return QString::number(match.captured(1).toInt());
+}
+
+QStringList roomsIn(const QString &query, QString &error) {
+    error.clear();
+    QStringList result;
+    static const QRegularExpression token(R"(^([0-9]{3,5})(?:\s*-\s*([0-9]{3,5}))?$)");
+    for (const auto &part : query.split(',')) {
+        auto m = token.match(part.trimmed());
+        int first=m.captured(1).toInt(), last=m.captured(2).isEmpty()?first:m.captured(2).toInt();
+        if (!m.hasMatch() || first<100 || last<first || last-first>=100 || result.size()+last-first+1>100) {
+            error="Enter up to 100 rooms, for example 601, 60601 or 601-605.";
+            return {};
+        }
+        for (int n=first;n<=last;++n) result << QString::number(n);
+    }
+    result.removeDuplicates();
+    return result;
+}
+
+Snapshot sample() {
+    Snapshot s;
+    for (auto i=sources().cbegin();i!=sources().cend();++i) {
+        s.groups[i.key()].wlans={"Hotel-Guest-"+i.value(),"Hotel-Services","Hotel-Safety"};
+        if (i.value().startsWith("W")) s.groups[i.key()].wlans.insert("Hotel-Minibar");
+    }
+    auto add=[&](QString token,QString group,bool online=true) {
+        QString name="LAB-"+token;
+        s.aps[name]={name,group,roomNumber(name),online};
+        if (digi(group)) s.groups[group].wlans={"Hotel-Villa","Hotel-Services"};
+    };
+    add("RM0601A",sources().key("WC")); add("RM0601B",sources().key("WC"));
+    add("RM0602",sources().key("WC")); add("RM0603",sources().key("WC"),false);
+    add("RM2901",sources().key("WC")); add("RM3001",sources().key("WR"));
+    add("RM60602",sources().key("EC")); add("RM63002",sources().key("ER"));
+    add("RM60601A","DigiValet-Villa-RM-60601"); add("RM60601B","DigiValet-Villa-RM-60601");
+    add("VILLA-205-LR","DigiValet-Villa-RM-205"); add("VILLA-205-HALL",sources().key("FV"));
+    add("RM0604","Unclassified");
+    return s;
+}
+
+static const QSet<QString> kinds={"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile",
+                                  "aaa authentication dot1x","aaa profile"};
+static const QSet<QString> edges={"aaa-profile","ssid-profile","ht-ssid-profile","authentication-dot1x"};
+bool completeProfile(const Snapshot &s,const QString &profile) {
+    return safeName(profile) && profile.compare("default",Qt::CaseInsensitive)!=0
+        && s.ssids.value(profile)==profile && s.definitions.value(profile)==kinds
+        && s.links.value(profile)==edges && !s.outsideReferences.contains(profile);
+}
+
+// An order suffix identifies the expected source, not proof of ownership.
+// Never offer a source WLAN or an association shared with another group for removal.
+QString ownerOf(const Snapshot &s,const QString &group,const QString &profile) {
+    const auto owner=customerFor(group);
+    if (owner.isEmpty() || !completeProfile(s,profile) || !s.groups.value(group).wlans.contains(profile)
+        || s.groups.value(original(group)).wlans.contains(profile)) return {};
+    for (auto i=s.groups.cbegin();i!=s.groups.cend();++i)
+        if (i.key()!=group && i->wlans.contains(profile)) return {};
+    return owner;
+}
+
+Snapshot parseDatabase(const QString &database) {
+    Snapshot s;
+    auto fail=[&](QString problem) { s.error=problem; return s; };
+    static const QRegularExpression total(R"(^Total APs:\s*(\d+)\s*$)",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression row(R"(^(\S+)\s+(.+?)\s+\S+\s+(?:[0-9a-fA-F.:]+|N/A)\s+(Up|Down)(?:\s|$))");
+    int count=-1;
+    QSet<QString> seen;
+    for (auto line:database.split('\n')) {
+        line=line.trimmed();
+        const auto footer=total.match(line);
+        if (footer.hasMatch()) {
+            if (count!=-1) return fail("Repeated AP database. Read inventory again.");
+            count=footer.captured(1).toInt();
+            continue;
+        }
+        const auto m=row.match(line);
+        if (!m.hasMatch()) continue;
+        const auto name=m.captured(1);
+        if (count>=0 || seen.contains(name.toLower())) return fail("Duplicate or ambiguous AP names. Review inventory.");
+        seen.insert(name.toLower());
+        s.aps[name]={name,m.captured(2),roomNumber(name),m.captured(3)=="Up"};
+    }
+    if (count<1 || count!=s.aps.size() || database.contains("--More--"))
+        return fail(QString("Incomplete inventory. Parsed %1 APs. Check the database total and paging.").arg(s.aps.size()));
+
+    return s;
+}
+
+Snapshot parse(const QString &database,const QString &config) {
+    auto s=parseDatabase(database);
+    if (!s.error.isEmpty()) return s;
+    auto fail=[&](QString problem) { s.error=problem; return s; };
+    static const QRegularExpression block(R"re(^(ap-group|wlan virtual-ap|wlan ssid-profile|wlan ht-ssid-profile|aaa authentication dot1x|aaa profile)\s+"([^"]+)"$)re");
+    static const QRegularExpression setting(R"re(^\s+([\w-]+)\s+"([^"]+)"\s*$)re");
+    QString type,name;
+    for (auto raw:config.split('\n')) {
+        if (raw.trimmed().isEmpty()) continue;
+        if (!raw.at(0).isSpace()) {
+            const auto m=block.match(raw.trimmed());
+            type=m.captured(1); name=m.captured(2);
+            if (type=="ap-group") {
+                if (s.groups.contains(name)) return fail("Duplicate AP group definition.");
+                s.groups.insert(name,{});
+            } else if (!type.isEmpty()) {
+                if (s.definitions[name].contains(type)) return fail("Duplicate profile definition.");
+                s.definitions[name].insert(type);
+            }
+            continue;
+        }
+        auto m=setting.match(raw);
+        auto key=m.captured(1),value=m.captured(2);
+        if (type=="ap-group") {
+            if (key=="virtual-ap") s.groups[name].wlans.insert(value);
+            else if (raw.trimmed().startsWith("virtual-ap")) return fail("Unrecognized WLAN reference in AP group.");
+            else s.groups[name].settings<<raw.trimmed();
+        } else if (type=="wlan ssid-profile" && key=="essid") s.ssids[name]=value;
+        else if (edges.contains(key)) {
+            bool matching=(type=="wlan virtual-ap" && (key=="aaa-profile" || key=="ssid-profile"))
+                || (type=="wlan ssid-profile" && key=="ht-ssid-profile")
+                || (type=="aaa profile" && key=="authentication-dot1x");
+            if (matching && value==name) s.links[name].insert(key);
+            else s.outsideReferences.insert(value);
+        } else if (key=="virtual-ap") s.outsideReferences.insert(value);
+    }
+    if (config.contains("--More--",Qt::CaseInsensitive)) return fail("Incomplete group inventory.");
+    for (auto it=s.groups.begin();it!=s.groups.end();++it) it->settings.sort();
+    for (const auto &src:sources().keys())
+        if (s.groups.value(src).wlans.isEmpty()) return fail("Missing source WLANs. Verify the Towers node and read permissions.");
+    return s;
+}
+
+bool unchanged(const Snapshot &a,const Snapshot &b) {
+    if (!a.ready() || !b.ready() || a.groups!=b.groups || a.definitions!=b.definitions ||
+        a.links!=b.links || a.ssids!=b.ssids || a.outsideReferences!=b.outsideReferences ||
+        a.aps.size()!=b.aps.size()) return false;
+    for (auto i=a.aps.cbegin();i!=a.aps.cend();++i)
+        if (!b.aps.contains(i.key()) || i->group!=b.aps.value(i.key()).group) return false;
+    return true;
+}
+
+bool eligible(const AP &ap,const QString &source) {
+    if (ap.room.toInt()<100 || roomNumber(ap.name)!=ap.room || !safeName(ap.name) || ap.name.contains(' ') || !ap.up || ap.room.isEmpty() || digi(ap.name)) return false;
+    if (source==sources().key("FV")) return ap.name.contains("-VILLA-",Qt::CaseInsensitive);
+    if (!ap.name.contains("-RM",Qt::CaseInsensitive) || ap.name.contains("VILLA",Qt::CaseInsensitive)) return false;
+    const bool encore=ap.room.size()==5 && ap.room.startsWith('6');
+    const int floor=(encore ? ap.room.mid(1) : ap.room).toInt()/100;
+    return floor>0 && (encore || ap.room.size()<=4) && sources().value(source)==
+        QString(encore?"E":"W") + (floor>=30?"R":"C");
+}
+
+Plan plan(const Snapshot &s,const Request &r) {
+    Plan p;
+    auto fail=[&](QString reason) { p.error=reason; return p; };
+    if (!s.ready()) return fail("Read a complete inventory first.");
+    const bool direct=digi(r.source);
+    const bool managed=!original(r.source).isEmpty();
+    p.group=destination(r);
+    p.original=managed?original(r.source):r.source;
+    if (!s.groups.contains(r.source) || !safeName(r.source)) return fail("Choose a known group.");
+    if (direct && !QRegularExpression(R"(^DigiValet-Villa-RM-[0-9]{3,5}\z)").match(r.source).hasMatch())
+        return fail("Unknown DigiValet room group.");
+    if (!customerValid(r.customer)) return fail("Use a customer code of 1-16 letters, numbers or hyphens.");
+    if (p.group.isEmpty() || (managed && customerFor(r.source)!=r.customer))
+        return fail("Unsupported group or customer mismatch.");
+    if (direct && r.action!=Action::Add && r.action!=Action::Link)
+        return fail("DigiValet uses direct WLAN links. Detach through the Towers form.");
+    if (!direct && !sources().contains(p.original)) return fail("Unknown original group.");
+    const auto base=s.groups.value(p.original);
+    const auto target=s.groups.value(p.group);
+    if (base.wlans.isEmpty()) return fail("No source WLANs found.");
+    if (!direct && (r.action==Action::Create || r.action==Action::Move ||
+                    r.action==Action::Restore || r.action==Action::Delete)) {
+        for (const auto &w:base.wlans)
+            if (w.trimmed().isEmpty() || w.contains(QRegularExpression(R"(["\\\x00-\x1f\x7f])")))
+                return fail("The source includes an unsupported virtual AP name. Review with HN.");
+        // Only replay explicitly named profile references onto a new blank group.
+        static const QRegularExpression binding(R"rx(^[a-zA-Z0-9-]+-profile\s+"[^"\\\x00-\x1f]+"$)rx");
+        for (const auto &setting:base.settings)
+            if (!binding.match(setting).hasMatch())
+                return fail("This source has settings the room tool cannot reproduce safely. Review with HN.");
+    }
+    if (r.action==Action::Create) {
+        if (managed || s.groups.keys().contains(p.group,Qt::CaseInsensitive))
+            return fail("This group already exists. Review it before adding a WLAN.");
+        p.summary="Create "+p.group;
+        p.operations<<"Source group  "+p.original;
+        for (const auto &setting:base.settings) p.operations<<"Keep  "+setting;
+        auto list=base.wlans.values(); list.sort();
+        for (const auto &w:list) p.operations<<"Keep hotel WLAN  "+w;
+        return p;
+    }
+    if (!s.groups.contains(p.group)) return fail("Create the ACS group before adding a WLAN or moving APs.");
+    const auto extra=target.wlans-base.wlans;
+    if (!direct) {
+        if (!target.wlans.contains(base.wlans)) return fail("Hotel WLANs differ from the original group. Review with HN.");
+        for (const auto &w:extra)
+            if (ownerOf(s,p.group,w)!=r.customer) return fail("Unverified or shared profile. No changes allowed.");
+    }
+    bool occupied=false;
+    for (const auto &ap:s.aps) if (ap.group==p.group) { occupied=true; break; }
+    switch (r.action) {
+    case Action::Create: break;
+    case Action::Add: {
+        if (!safeName(r.ssid) || r.ssid.toUtf8().size()>32)
+            return fail("Use 1-32 characters for the SSID. Use letters, numbers, spaces, dots, underscores or hyphens.");
+        if (!roles().contains(r.role) || (!r.vlan.isEmpty() &&
+            (!QRegularExpression("^[1-9][0-9]{0,3}$").match(r.vlan).hasMatch() || r.vlan.toInt()>4094)))
+            return fail("Check the user role and VLAN (1-4094 or blank).");
+        if (r.security!="Open" && r.security!="Splash page" && r.security!="WPA2-PSK")
+            return fail("Select a security mode.");
+        if (r.security=="WPA2-PSK" && (!QRegularExpression(R"(^[ -~]{8,63}\z)").match(r.key).hasMatch()
+                || r.key.contains('"') || r.key.contains('\\')))
+            return fail("Enter 8-63 printable characters without double quotes or backslashes.");
+        p.profile=r.ssid;
+        if (p.profile.compare("default",Qt::CaseInsensitive)==0) return fail("Default is reserved.");
+        if (s.definitions.keys().contains(p.profile,Qt::CaseInsensitive) || s.outsideReferences.contains(p.profile))
+            return fail("Profile already exists or has other references.");
+        for (const auto &w:target.wlans)
+            if (!w.compare(p.profile,Qt::CaseInsensitive) || !s.ssids.value(w,w).compare(r.ssid,Qt::CaseInsensitive))
+                return fail("This WLAN already exists in the group.");
+        for (auto it=s.groups.cbegin();it!=s.groups.cend();++it)
+            for (const auto &existing:it->wlans)
+                if (existing.compare(p.profile,Qt::CaseInsensitive)==0)
+                    return fail("This profile is already in use. Check the order.");
+        p.summary="Add "+r.ssid+" to "+p.group;
+        p.operations<<("New profile  "+p.profile)
+            <<(r.security+"  /  "+r.role+"  /  tunnel")
+            <<("VLAN  "+(r.vlan.isEmpty()?QString("default"):r.vlan))<< (r.hidden?"Hidden SSID":"Broadcast SSID");
+        if (direct) p.operations<<"DigiValet applies to every AP in this group. No APs will move.";
+        break;
+    }
+    case Action::Link: {
+        p.profile=r.profile;
+        if (!completeProfile(s,p.profile)) return fail("Choose an unassigned WLAN with five matching profiles.");
+        for (auto it=s.groups.cbegin();it!=s.groups.cend();++it)
+            if (it->wlans.contains(p.profile)) return fail("That WLAN is already attached to another group.");
+        for (const auto &w:target.wlans)
+            if (!s.ssids.value(w,w).compare(p.profile,Qt::CaseInsensitive))
+                return fail("This SSID already exists in the destination group.");
+        p.summary="Link "+p.profile+" to "+p.group;
+        p.operations<<"Use the existing WLAN and AAA profiles."<<"Keep every existing group association.";
+        if (direct) p.operations<<"All APs in this DigiValet group will broadcast this WLAN.";
+        break;
+    }
+    case Action::Move:
+    case Action::Restore: {
+        const bool restore=r.action==Action::Restore;
+        if (!restore && extra.isEmpty()) return fail("Add a customer WLAN before moving APs.");
+        if (target.settings!=base.settings) return fail("AP settings differ. Check radio and system profiles before moving.");
+        if (r.selected.isEmpty()) return fail("Check the individual APs first.");
+        const auto from=restore?p.group:p.original, to=restore?p.original:p.group;
+        QSet<QString> seen;
+        for (const auto &name:r.selected) {
+            const auto ap=s.aps.value(name);
+            if (!eligible(ap,p.original) || ap.group!=from || seen.contains(name))
+                return fail("An AP is offline, duplicated, ambiguous or in the wrong group. Check the selection.");
+            seen.insert(name);
+        }
+        p.summary=QString("%1 %2 AP(s)").arg(restore?"Restore":"Move").arg(r.selected.size());
+        p.operations<<("From  "+from)<<("To  "+to)<<"Each checked AP reboots and temporarily loses service.";
+        for (const auto &name:r.selected)
+            p.operations<<("Room "+s.aps.value(name).room+"    "+name+"    Online");
+        auto wlans=base.wlans.values(); wlans.sort();
+        p.operations<<" "<<"Original WLANs retained"<<wlans;
+        auto additions=extra.values(); additions.sort();
+        p.operations<<(restore?"Customer WLANs left behind":"Customer WLANs added")<<additions;
+        break;
+    }
+    case Action::Remove:
+        if (ownerOf(s,p.group,r.profile)!=r.customer)
+            return fail("Select a verified, unshared ACS WLAN for this customer.");
+        if (!direct && occupied && extra.size()==1) return fail("Restore all APs before removing the last customer WLAN.");
+        p.profile=r.profile;
+        p.summary="Detach "+s.ssids.value(r.profile)+" from "+p.group;
+        p.operations<<"Keep all five profiles on the controller."<<"Keep hotel services and the AP group.";
+        break;
+    case Action::Delete:
+        if (!managed || occupied || !extra.isEmpty() || target.settings!=base.settings)
+            return fail("Restore all APs and remove customer WLANs first. Check for other settings.");
+        p.summary="Remove empty group "+p.group;
+        p.operations<<"No APs assigned. No hotel profiles will be deleted.";
+        break;
+    }
+    return p;
+}
+
+QStringList commands(const Snapshot &s,const Request &r,const Plan &p) {
+    if (!p.valid()) return {};
+    QStringList lines;
+    if (r.action==Action::Move || r.action==Action::Restore) {
+        for (const auto &name:r.selected)
+            lines<<"ap-regroup ap-name "+name+" "+(r.action==Action::Move?p.group:p.original);
+        return lines;
+    }
+    if (r.action==Action::Add) {
+        ApGroupData data;
+        data.towers={"room-preview","/md/WYNN-ENCORE","50Mbps-Per-User","tunnel"};
+        data.towersCategories.append({"Direct",QStringList{p.group}});
+        const auto result=buildArubaConfig(r.ssid,r.vlan,r.security=="WPA2-PSK"?"WPA2-PSK":"Open",
+            r.key,r.role,r.hidden,r.security=="Splash page",WynnTowers,{p.group},data,p.profile);
+        if (result.startsWith("! ERROR")) return {};
+        if (result.count("\nconfigure terminal\n")!=1 || !result.endsWith("\nend\nwrite memory")) return {};
+        for (auto line:result.section("configure terminal\n",1).split('\n')) {
+            if (line.trimmed()=="!") line="exit";
+            lines<<line.trimmed();
+        }
+        lines.prepend("configure terminal");
+        return lines;
+    }
+    auto quote=[](QString x){return "\""+x+"\"";};
+    lines<<"configure terminal";
+    if (r.action==Action::Create) {
+        lines<<"ap-group "+quote(p.group);
+        lines<<s.groups.value(p.original).settings;
+        auto list=s.groups.value(p.original).wlans.values(); list.sort();
+        for (const auto &v:list) lines<<"virtual-ap "+quote(v);
+        lines<<"exit";
+    } else if (r.action==Action::Remove || r.action==Action::Link) {
+        lines<<"ap-group "+quote(p.group)<<(r.action==Action::Remove?"no virtual-ap ":"virtual-ap ")+quote(p.profile)<<"exit";
+    } else if (r.action==Action::Delete) lines<<"no ap-group "+quote(p.group);
+    lines<<"end"<<"write memory";
+    return lines;
+}
+
+void simulate(Snapshot &s,const Request &r,const Plan &p) {
+    if (!p.valid()) return;
+    switch (r.action) {
+    case Action::Create:
+        s.groups[p.group]=s.groups.value(p.original); break;
+    case Action::Link:
+        s.groups[p.group].wlans.insert(p.profile); break;
+    case Action::Add:
+        s.groups[p.group].wlans.insert(p.profile);
+        s.ssids[p.profile]=r.ssid;
+        s.links[p.profile]=edges;
+        s.definitions[p.profile]=kinds;
+        break;
+    case Action::Restore:
+    case Action::Move:
+        for (const auto &n:r.selected) s.aps[n].group=r.action==Action::Move?p.group:p.original;
+        break;
+    case Action::Remove:
+        s.groups[p.group].wlans.remove(p.profile);
+        break;
+    case Action::Delete:
+        s.groups.remove(p.group); break;
+    }
+}
+}

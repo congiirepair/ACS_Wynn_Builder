@@ -1,0 +1,333 @@
+#ifndef ACS_ROOM_TESTING
+#error Build only as a room test
+#endif
+#include "ACS_Wynn_Builder.cpp"
+#include <QtWidgets>
+#include "rooms/SuiteExecution.h"
+using namespace Rooms;
+static int checks;
+#define CHECK(x) do {++checks; if (!(x)) {fprintf(stderr,"FAIL %d %s\n",__LINE__,#x);return 1;}} while(false)
+
+static QString fixture(const Snapshot &state) {
+    QStringList result;
+    for(auto i=state.groups.cbegin();i!=state.groups.cend();++i) {
+        result<<"ap-group \""+i.key()+"\"";
+        for(auto w:i->wlans) result<<"  virtual-ap \""+w+"\"";
+        result<<"!";
+    }
+    for(auto i=state.ssids.cbegin();i!=state.ssids.cend();++i) {
+        const auto q="\""+i.key()+"\"";
+        result<<"wlan virtual-ap "+q<<"  aaa-profile "+q<<"  ssid-profile "+q<<"!"
+            <<"aaa profile "+q<<"  authentication-dot1x "+q<<"!"
+            <<"aaa authentication dot1x "+q<<"!"
+            <<"wlan ssid-profile "+q<<"  essid \""+i.value()+"\""<<"  ht-ssid-profile "+q<<"!"
+            <<"wlan ht-ssid-profile "+q<<"!";
+    }
+    return result.join("\n");
+}
+
+static QString inventory(const Snapshot &state) {
+    QStringList lines;
+    for (auto a:state.aps)
+        lines<<a.name+"   "+a.group+"   505H 192.0.2.1  "+(a.up?"Up":"Down")+" 1d 2 192.0.2.3";
+    lines<<"Total APs:"+QString::number(state.aps.size());
+    return lines.join("\n");
+}
+
+struct MockShell {
+    QList<Snapshot> reads;
+    QStringList writes;
+    QString error="Command rejected";
+    int failAt=0;
+    Snapshot read(const Session &) { return reads.isEmpty()?Snapshot{}:reads.takeFirst(); }
+    Snapshot poll(const Session &session,const Snapshot &) { return read(session); }
+    bool command(QString cmd,QString*,QString,bool=false) {
+        writes<<cmd;
+        return writes.size()!=failAt;
+    }
+    void pause() {}
+    bool interrupted() { return false; }
+};
+
+int main(int argc,char** argv) {
+    QApplication app(argc,argv);
+    QTemporaryDir isolated;
+    CHECK(isolated.isValid());
+    CHECK(QGuiApplication::platformName()=="offscreen");
+    QStandardPaths::setTestModeEnabled(true);
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,isolated.path());
+    const Session live{"172.25.121.132","/md/WYNN-ENCORE",{},{}};
+    CHECK(live.canDeploy());
+    auto other=live;other.node="/mm";CHECK(!other.canDeploy());
+    other=live;other.host="192.0.2.7";CHECK(!other.canDeploy());
+    CHECK(!execute(other,{}, {},{}).ok);
+    CHECK(roomNumber("LAB-RM0601A")=="601" && roomNumber("LAB-RM60601A")=="60601");
+    CHECK(roomNumber("LAB-RM0601-RM0301").isEmpty());
+    QString error;
+    CHECK(roomsIn("601,60601",error).size()==2 && roomsIn("601-750",error).isEmpty());
+    auto s=sample();
+    CHECK(unchanged(s,parse(inventory(s),fixture(s))));
+    CHECK(!parse(inventory(s).section('\n',1),fixture(s)).ready());
+    CHECK(!parse(inventory(s)+inventory(s),fixture(s)).ready());
+    CHECK(!parse(inventory(s),"").ready());
+    CHECK(!parse("--More--\n"+inventory(s),fixture(s)).ready());
+    auto scale=s;
+    for (int n=0;n<5600;++n) {
+        auto name="TEST-RM"+QString::number(n+1000);
+        scale.aps[name]={name,sources().key("WC"),roomNumber(name),true};
+    }
+    CHECK(unchanged(scale,parse(inventory(scale),fixture(scale))));
+    CHECK(!Session().canDeploy());
+    CHECK(!execute({},s,{},{}).ok);
+    Request r; r.source=sources().key("WC"); r.customer="Summit";
+    auto create=plan(s,r);
+    CHECK(create.valid() && create.group=="ACS_Summit_WC");
+    CHECK(!commands(s,r,create).contains("ap-group \""+r.source+"\""));
+    simulate(s,r,create);
+    CHECK(!plan(s,r).valid());
+    auto quiet=[](QString){};
+    MockShell createLab{{sample(),s}};
+    CHECK(runVerified(createLab,live,sample(),r,quiet).ok);
+    CHECK(createLab.writes.last()=="write memory");
+    MockShell faulty{{sample()}};
+    faulty.failAt=2;
+    CHECK(!runVerified(faulty,live,sample(),r,quiet).ok && faulty.writes.size()==2);
+    auto empty=s;
+    r.action=Action::Move; r.selected={"LAB-RM0601A"};
+    CHECK(!plan(s,r).valid());
+    r.action=Action::Add; r.ssid="Summit Guest"; r.vlan="207"; r.security="WPA2-PSK"; r.key="synthetic"; r.role=roles().at(2);
+    for (const auto &role:roles()) {
+        r.role=role; auto p=plan(s,r);
+        CHECK(p.valid() && !p.operations.join("\n").contains(r.key));
+        auto lines=commands(s,r,p).join("\n");
+        CHECK(lines.contains("initial-role \""+role+"\"") && lines.contains("essid \"Summit Guest\""));
+        CHECK(lines.contains("forward-mode tunnel") && lines.contains("vlan 207"));
+        CHECK(lines.contains("wlan virtual-ap \"Summit Guest\"") && !lines.contains("ap-group \""+r.source+"\""));
+    }
+    auto add=plan(s,r); simulate(s,r,add);
+    CHECK(!plan(s,r).valid());
+    CHECK(ownerOf(s,create.group,add.profile)==r.customer);
+    InventoryFilter filter;
+    const auto raw=(fixture(s)+"\r\n  wpa-passphrase \"do-not-retain\"\r\n!\n").toUtf8();
+    bool complete=true;
+    for (int i=0;i<raw.size();i+=7) complete=complete && filter.consume(raw.mid(i,7));
+    CHECK(complete);
+    CHECK(!filter.filtered.contains("do-not-retain"));
+    CHECK(unchanged(parse(inventory(s),filter.filtered),s));
+    InventoryFilter bare;
+    CHECK(bare.consume("ap-group Test\n  ap-system-profile default\n  virtual-ap Staff\n  !\n"));
+    CHECK(bare.filtered=="ap-group \"Test\"\n  ap-system-profile \"default\"\n  virtual-ap \"Staff\"\n!\n");
+    CHECK(!bare.consume("wlan virtual-ap \"broken\n"));
+    InventoryFilter incomplete;
+    CHECK(!incomplete.consume("ap-group \"test\"\n--More--\n"));
+    CHECK(!refresh(other).ok);
+    r.ssid="Summit Staff"; r.security="Open"; r.vlan="";
+    auto second=plan(s,r);
+    CHECK(second.valid() && second.profile!=add.profile && !commands(s,r,second).join("\n").contains(r.key));
+    simulate(s,r,second);
+    r.action=Action::Move;
+    for(auto name:{"LAB-RM0603","LAB-RM60601A","LAB-VILLA-205-LR","missing","LAB-RM3001"}) {
+        r.selected={name}; CHECK(!plan(s,r).valid());
+    }
+    r.selected={"LAB-RM0601A","LAB-RM0601A"}; CHECK(!plan(s,r).valid());
+    r.selected={"LAB-RM0601B"};
+    auto conflict=s; conflict.groups[create.group].wlans.remove("Hotel-Safety");
+    CHECK(!plan(conflict,r).valid() && !unchanged(s,conflict));
+    conflict=s; conflict.groups[r.source].settings<<"radio-profile other";
+    CHECK(!plan(conflict,r).valid());
+    auto move=plan(s,r);
+    CHECK(move.valid() && commands(s,r,move).size()==1);
+    const auto before=s;
+    simulate(s,r,move);
+    auto down=s; down.aps["LAB-RM0601B"].up=false;
+    auto both=s; both.aps["LAB-RM0601A"].group=create.group;
+    auto batch=r; batch.selected<<"LAB-RM0601A";
+    MockShell lab{{before,down,s,s,s,s,both,both,both}};
+    CHECK(runVerified(lab,live,before,batch,quiet).ok);
+    CHECK(lab.writes.filter("ap-regroup").size()==2 && lab.reads.isEmpty());
+    CHECK(!lab.writes.contains("cd /mm") && lab.writes.count("cd /md/WYNN-ENCORE")==2);
+    CHECK(lab.writes.at(1)=="ap-regroup ap-name LAB-RM0601B ACS_Summit_WC");
+    MockShell stale{{both}};
+    CHECK(!runVerified(stale,{},before,batch,quiet).ok && stale.writes.isEmpty());
+    MockShell lost{{before,down}};
+    CHECK(!runVerified(lost,{},before,batch,quiet).ok && lost.writes.filter("ap-regroup").size()==1);
+    MockShell reassigned{{before,s,s,both}};
+    CHECK(!runVerified(reassigned,{},before,batch,quiet).ok && reassigned.writes.filter("ap-regroup").size()==1);
+    CHECK(s.aps["LAB-RM0601A"].group==r.source && s.aps["LAB-RM0601B"].group==create.group);
+    // The second operator sees only controller output, without an order history.
+    s=parse(inventory(s),fixture(s));
+    CHECK(ownerOf(s,create.group,add.profile)==r.customer);
+    r.source=create.group; r.action=Action::Remove; r.profile=second.profile;
+    auto remove=plan(s,r);
+    CHECK(remove.valid()); simulate(s,r,remove);
+    auto relink=r; relink.action=Action::Link; relink.profile=second.profile;
+    CHECK(plan(s,relink).valid());
+    CHECK(!commands(s,r,remove).join(" ").contains("no wlan"));
+    r.profile=add.profile; CHECK(!plan(s,r).valid());
+    r.action=Action::Delete; CHECK(!plan(s,r).valid());
+    r.action=Action::Restore; auto restore=plan(s,r);
+    CHECK(restore.valid() && restore.original==create.original);
+    simulate(s,r,restore);
+    r.action=Action::Remove;
+    conflict=s; conflict.groups["HN"].wlans.insert(add.profile);
+    CHECK(!plan(conflict,r).valid());
+    conflict=s; conflict.outsideReferences.insert(add.profile);
+    CHECK(!plan(conflict,r).valid());
+    conflict=s; conflict.links.remove(add.profile);
+    CHECK(!plan(conflict,r).valid());
+    r.customer="Other"; CHECK(!plan(s,r).valid()); r.customer="Summit";
+    remove=plan(s,r); CHECK(remove.valid()); simulate(s,r,remove);
+    CHECK(s.groups==empty.groups && s.ssids.contains(add.profile) && s.ssids.contains(second.profile));
+    r.action=Action::Delete;
+    auto drop=plan(s,r);
+    CHECK(drop.valid()); simulate(s,r,drop); CHECK(s.groups==sample().groups);
+    r.source="DigiValet-Villa-RM-60601";
+    for (auto a:{Action::Create,Action::Delete,Action::Move,Action::Restore}) {
+        r.action=a; CHECK(!plan(s,r).valid());
+    }
+    r.action=Action::Add;
+    r.ssid="Villa Staff";
+    auto direct=plan(s,r);
+    CHECK(direct.valid() && direct.group==r.source);
+    simulate(s,r,direct);
+    r.profile=direct.profile; r.action=Action::Remove;
+    CHECK(!plan(s,r).valid());
+    for (auto site:sources().keys()) {
+        r.action=Action::Create;r.source=site;
+        auto p=plan(s,r);CHECK(p.valid() && original(p.group)==site);
+        auto area=sample();
+        auto order=r;
+        simulate(area,order,p);
+        order.action=Action::Add;
+        order.ssid="Guest";
+        auto wlan=plan(area,order);
+        CHECK(wlan.valid());
+        simulate(area,order,wlan);
+        order.action=Action::Move;
+        order.selected.clear();
+        for (auto ap:area.aps)
+            if (ap.group==site && ap.up) { order.selected<<ap.name; break; }
+        auto forward=plan(area,order);
+        CHECK(forward.valid());
+        auto unsafe=area;
+        unsafe.groups[site].settings<<"[unsupported setting]";
+        unsafe.groups[p.group].settings=unsafe.groups[site].settings;
+        CHECK(!plan(unsafe,order).valid());
+        const auto start=area;
+        simulate(area,order,forward);
+        order.source=p.group; order.action=Action::Restore;
+        auto recovery=plan(area,order);
+        CHECK(recovery.valid() && recovery.original==site);
+        MockShell restoreLab{{area,start,start,start}};
+        CHECK(runVerified(restoreLab,live,area,order,quiet).ok);
+        CHECK(restoreLab.writes.last()=="ap-regroup ap-name "+order.selected.first()+" "+site);
+        simulate(area,order,recovery);
+        CHECK(unchanged(area,start));
+    }
+    for(auto invalid:{"","A_","X\n123","ACS DigiValet","DigiValet","DigiValet-X","ExcessivelyLongName"}) {
+        r.customer=invalid;CHECK(!plan(s,r).valid());
+    }
+
+    ACS_Wynn_Builder w;
+    w.show();
+    app.processEvents();
+    auto *site=w.findChild<QTabWidget*>("siteTabs");
+    auto *button=w.findChild<QPushButton*>("roomWifiButton");
+    CHECK(site && button && !button->isVisible());
+    site->setCurrentIndex(WynnTowers);
+    CHECK(button->isVisible());
+    QTimer::singleShot(0,&w,[&]{
+        if (auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget())) dialog->reject();
+    });
+    button->click();
+    auto *room=w.findChild<QDialog*>("roomWindow");
+    CHECK(room);
+    room->show();
+    auto snap=[&](QString name,int width=1100,int height=710) {
+        room->resize(width,height); app.processEvents(); app.processEvents();
+        room->grab().save(name+".png");
+    };
+    auto *table=w.findChild<QTreeWidget*>("roomList");
+    auto *query=w.findChild<QLineEdit*>("roomSearch");
+    auto *cust=w.findChild<QLineEdit*>("orderCustomer");
+    auto *op=w.findChild<QComboBox*>("roomAction");
+    auto *review=w.findChild<QPushButton*>("reviewOrder");
+    auto *groups=w.findChild<QComboBox*>("roomGroup");
+    CHECK(table && table->isVisible() && table->topLevelItemCount()==4);
+    auto find=[&](QString rooms) {query->setText(rooms);query->returnPressed();app.processEvents();};
+    query->clear();
+    groups->setCurrentIndex(groups->findData(sources().key("WC")));
+    CHECK(!(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
+    find("205"); CHECK(groups->currentIndex()==0 && !review->isEnabled());
+    find("60601"); CHECK(table->topLevelItemCount()==2 && !(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
+    CHECK(op->count()==2 && op->currentData().toInt()==int(Action::Add));
+    snap("digi",860,560);
+    find("601-603");
+    cust->setText("Summit");
+    CHECK(review->isEnabled());
+    auto apply=[&](bool accept) {
+        bool opened=false;
+        QTimer::singleShot(0,&w,[&]{
+            auto dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+            if (!dialog) return;
+            auto* button=dialog->findChild<QPushButton*>("confirmOrder");
+            if (auto *b=dialog->findChild<QCheckBox*>("verifyOrder")) {
+                if (!button || button->isEnabled()) { dialog->reject();return; }
+                b->setChecked(true);
+                dialog->grab().save("confirm.png");
+            }
+            opened=button && button->isEnabled();
+            if (accept && opened) button->click(); else dialog->reject();
+        });
+        review->click();
+        app.processEvents();
+        return opened;
+    };
+    CHECK(apply(false) && op->currentData().toInt()==int(Action::Create));
+    CHECK(apply(true) && op->currentData().toInt()==int(Action::Add));
+    w.findChild<QLineEdit*>("orderSSID")->setText("Summit Guest");
+    w.findChild<QLineEdit*>("orderVlan")->setText("205");
+    w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
+    snap("order"); snap("small",860,560);
+    CHECK(apply(true) && op->currentData().toInt()==int(Action::Move));
+    table->topLevelItem(0)->setCheckState(0,Qt::Checked);
+    table->topLevelItem(1)->setCheckState(0,Qt::Checked);
+    snap("move");
+    CHECK(apply(false) && groups->currentData().toString()==sources().key("WC"));
+    CHECK(apply(true) && groups->currentData().toString()=="ACS_Summit_WC");
+    CHECK(w.findChild<QLabel*>("roomAssignment")->text().contains("Original (observed)"));
+    CHECK(table->topLevelItem(0)->text(2)=="ACS_Summit_WC");
+    bool listed=false;
+    QTimer::singleShot(0,&w,[&]{
+        auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+        if (!dialog) return;
+        auto *list=dialog->findChild<QTreeWidget*>("orderList");
+        listed=list && list->topLevelItemCount()==1 && list->topLevelItem(0)->text(3)=="Summit Guest";
+        dialog->grab().save("manage.png");
+        dialog->reject();
+    });
+    w.findChild<QPushButton*>("manageOrders")->click();
+    CHECK(listed);
+    op->setCurrentIndex(op->findData(int(Action::Restore)));
+    table->topLevelItem(0)->setCheckState(0,Qt::Checked);
+    table->topLevelItem(1)->setCheckState(0,Qt::Checked);
+    snap("restore");
+    CHECK(apply(true));
+    groups->setCurrentIndex(groups->findData("ACS_Summit_WC"));
+    CHECK(!review->isEnabled()); // The restored rooms no longer belong to this group.
+    query->clear();
+    groups->setCurrentIndex(groups->findData("ACS_Summit_WC"));
+    op->setCurrentIndex(op->findData(int(Action::Remove)));
+    auto *profiles=w.findChild<QComboBox*>("roomProfiles");
+    CHECK(profiles && profiles->count()==2);
+    profiles->setCurrentIndex(1);
+    CHECK(apply(true));
+    op->setCurrentIndex(op->findData(int(Action::Delete)));
+    CHECK(apply(true) && groups->findData("ACS_Summit_WC")==-1);
+    room->reject();
+    site->setCurrentIndex(WynnEncore);
+    CHECK(!button->isVisible());
+    printf("PASS %d Towers room, inventory, verification, reboot and UI checks.\n",checks);
+    return 0;
+}

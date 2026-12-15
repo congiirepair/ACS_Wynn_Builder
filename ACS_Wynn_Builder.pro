@@ -4,7 +4,12 @@ CONFIG -= debug
 QMAKE_CXXFLAGS += /utf-8 /wd4996
 INCLUDEPATH += $$PWD $$PWD/third_party/libssh/include
 LIBS += "$$PWD/third_party/libssh/lib/ssh.lib" windowsapp.lib
-# Manual Towers only. No room inventory or AP reassignment.
+# The room controls are only compiled into the opt-in prerelease.
+contains(CONFIG, room_testing) {
+    DEFINES += ACS_ROOM_TESTING
+    SOURCES += rooms/SuiteWorkflow.cpp rooms/SuitePanel.cpp rooms/SuiteController.cpp
+    HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h
+}
 SOURCES += StarfieldBackground.cpp OrderImport.cpp OrderOcr.cpp
 HEADERS += PasswordField.h ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui
@@ -16,7 +21,12 @@ contains(CONFIG, qa_tests)|contains(CONFIG, release_checks) {
     CONFIG += console
     DEFINES += ACS_FORM_CHECKS
     TARGET = TowersChecks
-    SOURCES += tests/TowersChecks.cpp
+    contains(CONFIG, room_checks) {
+        TARGET = SuiteChecks
+        SOURCES += tests/SuiteChecks.cpp
+    } else {
+        SOURCES += tests/TowersChecks.cpp
+    }
 } else {
     TARGET = ACS_Wynn_Builder
     RC_ICONS = $$PWD/app_icon.ico

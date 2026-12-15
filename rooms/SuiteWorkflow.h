@@ -1,0 +1,82 @@
+#pragma once
+#include <QByteArray>
+#include <QMap>
+#include <QSet>
+#include <QStringList>
+#include <functional>
+
+namespace Rooms {
+struct AP {
+    QString name, group, room;
+    bool up = false;
+};
+
+struct Group {
+    QSet<QString> wlans;
+    QStringList settings;
+    bool operator==(const Group &other) const {
+        return wlans == other.wlans && settings == other.settings;
+    }
+};
+
+struct Snapshot {
+    QMap<QString,AP> aps;
+    QMap<QString,Group> groups;
+    QMap<QString,QString> ssids;           // SSID profile -> broadcast name
+    QMap<QString,QSet<QString>> definitions, links;
+    QSet<QString> outsideReferences;
+    QString error;
+    bool ready() const { return error.isEmpty() && !aps.isEmpty() && !groups.isEmpty(); }
+};
+
+enum class Action { Create, Add, Move, Restore, Remove, Delete, Link };
+struct Request {
+    Action action = Action::Create;
+    QString source, customer, ssid, vlan, role, security, key, profile;
+    QStringList selected;
+    bool hidden = false;
+};
+
+struct Plan {
+    QString error, group, original, profile, summary;
+    QStringList operations;   // Non-executable, safe for review. Never include the key.
+    bool valid() const { return error.isEmpty() && !operations.isEmpty(); }
+};
+
+const QMap<QString,QString>& sources();
+const QStringList& roles();
+QString roomNumber(QString name);
+QStringList roomsIn(const QString &query, QString &error);
+bool eligible(const AP &ap,const QString &source);
+bool digi(const QString &group);
+QString original(const QString &group);
+QString customerFor(const QString &group);
+QString destination(const Request &r);
+bool completeProfile(const Snapshot &s, const QString &profile);
+QString ownerOf(const Snapshot &s, const QString &group, const QString &profile);
+Snapshot sample();
+Snapshot parseDatabase(const QString &database);
+Snapshot parse(const QString &database, const QString &config);
+Plan plan(const Snapshot &s, const Request &r);
+bool unchanged(const Snapshot &a, const Snapshot &b);
+QStringList commands(const Snapshot &s, const Request &r, const Plan &p);
+void simulate(Snapshot &s, const Request &r, const Plan &p);
+
+// Streaming projection of the effective configuration. Only named
+// relationships belong in a snapshot, never the complete SSH transcript.
+struct InventoryFilter {
+    QString filtered;
+    QByteArray pending;
+    bool inGroup=false;
+    bool consume(const QByteArray &part);
+};
+
+struct Result { Snapshot inventory; QString message; bool ok = false; };
+struct Session {
+    QString host, node, username, password;
+    bool canDeploy() const;
+};
+using Report = std::function<void(QString)>;
+Result refresh(const Session &session);
+Result execute(const Session &session, const Snapshot &reviewed, const Request &request, Report progress);
+}
