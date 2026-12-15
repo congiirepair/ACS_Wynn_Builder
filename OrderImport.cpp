@@ -226,7 +226,8 @@ Order parse(const QString &text) {
     return out;
 }
 
-bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const VenueCatalog &catalog) {
+bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const VenueCatalog &catalog,
+            const QImage &screenshot) {
     QDialog dialog(parent);
     dialog.setWindowTitle("Import order");
     dialog.setMinimumWidth(488);
@@ -404,6 +405,7 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
         order.ssid=name; order.password=password;
         dialog.accept();
     });
+    if (!screenshot.isNull()) readImage(screenshot);
     const auto accepted=dialog.exec()==QDialog::Accepted;
     if (worker) { worker->wait(); delete worker; }
     return accepted;

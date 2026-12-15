@@ -46,7 +46,7 @@ int main(int argc,char **argv) {
     snap("towers");
     CHECK(window.findChild<QLineEdit*>("entry_ip")->text()=="172.25.121.132");
     CHECK(node->isReadOnly() && node->text()=="/md/WYNN-ENCORE");
-    CHECK(!buyout->isVisible() && !imports->isVisible() && action->isVisible() && group->isVisible());
+    CHECK(!buyout->isVisible() && imports->isVisible() && action->isVisible() && group->isVisible());
     CHECK(role->count()==4 && role->currentText()=="50Mbps-Per-User");
     CHECK(!deploy->isEnabled() && ssid->isVisible() && !existing->isVisible());
     const auto tree=tabs->widget(WynnTowers)->findChild<QTreeWidget*>();
@@ -157,7 +157,7 @@ int main(int argc,char **argv) {
     snap("group-only");
     action->setCurrentIndex(LinkWlan);
     existing->setText("Hotel-Services");
-    CHECK(existing->isVisible() && !ssid->isVisible());
+    CHECK(existing->isVisible() && !ssid->isVisible() && !imports->isVisible());
     auto link=generate();
     CHECK(link.contains("virtual-ap \"Hotel-Services\"") && !link.contains("wlan virtual-ap") && !link.contains("aaa profile"));
     remove->click();
@@ -318,6 +318,45 @@ int main(int argc,char **argv) {
         painter.setFont(font);
         painter.drawText(input.rect().adjusted(25,20,-20,-20),Qt::AlignLeft|Qt::AlignTop,example);
         painter.end();
+        const auto ctrlV=[&](QWidget *widget) {
+            QKeyEvent key(QEvent::KeyPress,Qt::Key_V,Qt::ControlModifier);
+            QApplication::sendEvent(widget,&key);
+        };
+        QApplication::clipboard()->setText("TextPaste");
+        ssid->clear();
+        ctrlV(ssid);
+        CHECK(ssid->text()=="TextPaste");
+        action->setCurrentIndex(NewWlan);
+        QApplication::clipboard()->setImage(input);
+        for (int siteIndex:QList<int>{WynnEncore,Stations,WynnTowers,3}) {
+            if (siteIndex==3) mode->setCurrentIndex(1);
+            else tabs->setCurrentIndex(siteIndex);
+            CHECK(imports->isVisible());
+            bool recognizedPreview=false;
+            QTimer poll;
+            QElapsedTimer elapsed;
+            elapsed.start();
+            QObject::connect(&poll,&QTimer::timeout,&window,[&]{
+                auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget());
+                if (!dialog) return;
+                auto *apply=dialog->findChild<QPushButton*>("applyOrder");
+                if (apply && apply->isEnabled()) {
+                    auto *key=dialog->findChild<QLineEdit*>("importKey");
+                    auto *choices=dialog->findChild<QComboBox*>("importCoverage");
+                    recognizedPreview=key && key->echoMode()==QLineEdit::Password && key->text().size()>=8
+                        && choices && (siteIndex!=WynnTowers || choices->findData("suggest")==-1);
+                    dialog->reject();
+                } else if (elapsed.elapsed()>15000) dialog->reject();
+            });
+            poll.start(30);
+            ctrlV(siteIndex==3?static_cast<QWidget*>(&window):static_cast<QWidget*>(ssid));
+            poll.stop();
+            CHECK(recognizedPreview && ssid->text()=="TextPaste");
+            CHECK(!deploy->isEnabled());
+        }
+        QApplication::clipboard()->clear();
+        mode->setCurrentIndex(0);
+        tabs->setCurrentIndex(WynnEncore);
         OrderImport::Order recognized;
         auto *worker=QThread::create([&]{recognized=OrderImport::recognize(input);});
         worker->start(); worker->wait(); delete worker;
@@ -386,7 +425,13 @@ int main(int argc,char **argv) {
         QMetaObject::invokeMethod(&w,"on_btn_reset_clicked");
     }
     site->setCurrentIndex(WynnTowers);
+    CHECK(import->isVisible());
+    group->setText("Previous");
+    CHECK(tryImport(true,false) && group->text().isEmpty() && hasGroups(0));
+    CHECK(tryImport(true,false,"DigiValet-Villa-RM-60601") && hasGroups(0));
+    action->setCurrentIndex(LinkWlan);
     CHECK(!import->isVisible());
+    action->setCurrentIndex(NewWlan);
     mode->setCurrentIndex(1);
     CHECK(import->isVisible() && tryImport(true,true));
     CHECK(output->toPlainText().contains(draft.company) && output->toPlainText().contains(draft.removal)

@@ -1,10 +1,10 @@
 # Import a WiFi order
 
-Choose Aruba → Wynn & Encore, Aruba → Stations Casinos or Cisco. Use the manual form for Wynn Towers.
+Open Wynn & Encore, Stations Casinos, Cisco or Wynn Towers → Create WLAN. Towers always requires manual group selection for new coverage.
 
 ## Import one order
 
-1. Choose **Import order**. Select **Paste order** for a screenshot or text on the clipboard. **Open screenshot** accepts PNG, JPG and BMP images. Include the header, dates, device count and Notes section.
+1. Copy a screenshot, click the app and press **Ctrl+V**. The review window opens and reads the screenshot automatically. For other options, choose **Import order**. Select **Paste order** for a screenshot or text on the clipboard. **Open screenshot** accepts PNG, JPG and BMP images. Include the header, dates, device count and Notes section.
 2. Review the editable fields against the original. Use **Show WiFi password** to check every character, particularly 0/O and 1/I. Recognition can be wrong even if two passes agree. Cancel leaves the form unchanged.
 3. Review **AP coverage**. A suggestion replaces all prior group selections and buyouts on the active form. **Choose manually on the form** clears them when you apply. **Keep current coverage** preserves them when you already have a selection.
 4. Choose **Apply to form**. This sets WPA2-PSK and replaces the SSID and WiFi password. Cisco also takes the company, end date and number of wireless devices as the maximum client count. The order number is for review only. Use the normal form for open or splash-page orders.

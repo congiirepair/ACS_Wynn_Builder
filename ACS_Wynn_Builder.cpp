@@ -7,6 +7,8 @@
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <QClipboard>
+#include <QMimeData>
+#include <QKeyEvent>
 #include <QMessageBox>
 #include <QTimer>
 #include <QIcon>
@@ -40,6 +42,28 @@ constexpr auto qaSettingsName="ACS Tool QA";
 #else
 constexpr auto qaSettingsName="ACS Towers Form QA";
 #endif
+// Intercept image paste before focused editors consume Ctrl+V. Ordinary text
+// and paste events in dialogs stay with the focused control.
+class ScreenshotPasteFilter final : public QObject {
+    QPushButton *button;
+    std::function<void(const QImage&)> open;
+public:
+    ScreenshotPasteFilter(QPushButton *importButton,std::function<void(const QImage&)> handler)
+        : QObject(importButton),button(importButton),open(std::move(handler)) {}
+    bool eventFilter(QObject *receiver,QEvent *event) override {
+        if (event->type()!=QEvent::KeyPress) return false;
+        auto *key=static_cast<QKeyEvent*>(event);
+        if (!key->matches(QKeySequence::Paste) || QApplication::activeModalWidget()
+            || !button->isVisible() || !button->isEnabled()) return false;
+        auto *widget=qobject_cast<QWidget*>(receiver);
+        if (!widget || widget->window()!=button->window()) return false;
+        const auto *clipboard=QApplication::clipboard();
+        if (!clipboard->mimeData() || !clipboard->mimeData()->hasImage()) return false;
+        if (!key->isAutoRepeat()) open(clipboard->image());
+        return true;
+    }
+};
+
 constexpr int kCiscoPromptTimeoutMs = 20000;
 constexpr int kCiscoQuietWindowMs = 1200;
 constexpr int kCiscoReadPollMs = 100;
@@ -3811,12 +3835,17 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     toolbarLayout->addStretch();
     auto *importOrder=new QPushButton("Import order",toolbar);
     importOrder->setObjectName("importOrder");
-    importOrder->setToolTip("Fill the current form from an order screenshot or text");
+    importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
     toolbarLayout->addWidget(importOrder);
-    connect(importOrder,&QPushButton::clicked,this,[this]{
+    const auto openOrder=[this](const QImage &screenshot){
         const bool cisco=modeTabs->currentIndex()==1;
         const int site=ui->siteTabs->currentIndex();
-        if (!cisco && site==WynnTowers) return;
+        const bool towers=!cisco && site==WynnTowers;
+#ifdef ACS_ROOM_WORKFLOW
+        if (towers) return;
+#else
+        if (towers && towersAction->currentIndex()!=NewWlan) return;
+#endif
         auto *tree=cisco?tree_cisco_wynn:activeArubaTree();
         if (!tree) return;
         OrderImport::VenueCatalog catalog;
@@ -3824,7 +3853,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         if (!cisco && site==Stations) {
             areas={{"Red Rock",ui->chk_s_redrock},{"GVR",ui->chk_s_gvr},{"Durango",ui->chk_s_durango}};
             catalog.buyouts={{"Red Rock",apData.redRock},{"GVR",apData.gvr},{"Durango",apData.durango}};
-        } else {
+        } else if (!towers) {
             areas={{"Legacy",cisco?chk_cisco_legacy:ui->chk_wynn_legacy},
                    {"Encore",cisco?chk_cisco_encore:ui->chk_encore_conv},
                    {"Expansion",cisco?chk_cisco_expansion:ui->chk_wynn_exp}};
@@ -3837,17 +3866,21 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             auto *parent=tree->topLevelItem(i);
             for (int j=0;j<parent->childCount();++j) {
                 auto *item=parent->child(j);
-                catalog.rooms.insert(item->data(0,Qt::UserRole).toString(),item->text(0));
+                // A venue match must never choose a shared Towers group.
+                if (!towers) catalog.rooms.insert(item->data(0,Qt::UserRole).toString(),item->text(0));
                 items<<item;
             }
         }
         OrderImport::Order order;
-        if (!OrderImport::review(this,cisco?QString("Cisco"):siteDisplayName(site),cisco,order,catalog)) return;
+        if (!OrderImport::review(this,cisco?QString("Cisco"):siteDisplayName(site),cisco,order,catalog,screenshot)) return;
         if (cisco!=(modeTabs->currentIndex()==1) || site!=ui->siteTabs->currentIndex()) return;
         // Replace both kinds of selection together. An old buyout must never
         // silently expand a new single-room order.
         if (!order.coverage.keepCurrent) {
             QSignalBlocker block(tree);
+#ifndef ACS_ROOM_WORKFLOW
+            if (towers) towersGroup->clear();
+#endif
             for (auto *item:items)
                 item->setCheckState(0,order.coverage.groups.contains(item->data(0,Qt::UserRole).toString())
                     ? Qt::Checked:Qt::Unchecked);
@@ -3871,12 +3904,17 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             ui->entry_essid->setText(order.ssid);
             ui->entry_psk->setText(order.password);
         }
+#ifndef ACS_ROOM_WORKFLOW
+        if (towers) syncTowersForm();
+#endif
         revalidateInlineFields();
         updateLivePreview();
         statusBar()->showMessage(!order.coverage.matched() && !order.coverage.keepCurrent
             ? "Order applied. Select AP groups manually and verify the VLAN."
             : "Order applied. Verify the selected controller, VLAN and AP groups before generating.",8000);
-    });
+    };
+    connect(importOrder,&QPushButton::clicked,this,[openOrder]{openOrder({});});
+    qApp->installEventFilter(new ScreenshotPasteFilter(importOrder,openOrder));
     auto* version = new QLabel("v" + installedVersionLabel(), toolbar);
     version->setObjectName("secondary");
     toolbarLayout->addWidget(version);
@@ -4402,9 +4440,13 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         const bool aruba=modeTabs->currentIndex()==0;
         statusBar()->clearMessage();
         siteBar->setVisible(aruba);
-        importOrder->setVisible(!aruba || ui->siteTabs->currentIndex()!=WynnTowers);
+        importOrder->setVisible(!aruba || ui->siteTabs->currentIndex()!=WynnTowers
+                                || towersAction->currentIndex()==NewWlan);
         syncTowersForm();
     };
+#endif
+#ifndef ACS_ROOM_WORKFLOW
+    connect(towersAction,&QComboBox::currentIndexChanged,this,showWorkspace);
 #endif
     connect(modeTabs,&QTabBar::currentChanged,this,showWorkspace);
     connect(ui->siteTabs,&QTabWidget::currentChanged,this,showWorkspace);

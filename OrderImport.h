@@ -29,5 +29,6 @@ struct Order {
 Order parse(const QString &text);
 Coverage matchCoverage(const Order &order,const VenueCatalog &catalog);
 Order recognize(const QImage &image);
-bool review(QWidget *parent, const QString &target, bool cisco, Order &order,const VenueCatalog &catalog);
+bool review(QWidget *parent, const QString &target, bool cisco, Order &order,const VenueCatalog &catalog,
+            const QImage &screenshot = {});
 }
