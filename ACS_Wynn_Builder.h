@@ -513,7 +513,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-    const QString CURRENT_VERSION = "2.5.7";
+    const QString CURRENT_VERSION = "2.5.8";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);

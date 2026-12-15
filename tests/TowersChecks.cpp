@@ -89,6 +89,11 @@ int main(int argc,char **argv) {
     psk->setText("test-key-only");
     CHECK(psk->displayText()=="test-key-only");
     CHECK(!out->toPlainText().contains(psk->text()));
+    ssid->setText("Example1 ");
+    const auto trimmedTest=generate();
+    CHECK(trimmedTest.contains("\naaa authentication dot1x \"Example1\"\n"));
+    CHECK(!trimmedTest.contains("Example1 \""));
+    ssid->setText("Example Guest");
     auto plain=generate();
     CHECK(plain.contains("Unassigned WLAN") && !plain.contains("ap-group \"") && plain.contains("forward-mode tunnel"));
     group->setText("OpenAI");
@@ -149,7 +154,13 @@ int main(int argc,char **argv) {
             }
             if (filter=="aaa") reply+="aaa authentication-server internal\r\n  aaa-profile \"Other\"\r\n"
                 "aaa profile \"Other\"\r\naaa authentication dot1x \"Other\"\r\n";
-            reply+=fault=="node"?"(TEST) [mm] #":"(TEST) [WYNN-ENCORE] #";
+            if (cmd=="show configuration unsaved-nodes") {
+                if (fault=="pending-here") reply+="Nodename\r\n/md/WYNN-ENCORE/\r\n";
+                if (fault=="pending-away") reply+="Nodename\r\n/md/WYNN-ENCORE-CONV/\r\n";
+                if (fault=="pending-failed") return false;
+            }
+            reply+=fault.startsWith("pending-")?"(TEST) ^[WYNN-ENCORE] #":
+                fault=="node"?"(TEST) [mm] #":"(TEST) [WYNN-ENCORE] #";
             return true;
         });
         if (fault.isEmpty() && (steps!=QStringList{"no paging","show configuration effective | include ap-group",
@@ -158,6 +169,10 @@ int main(int argc,char **argv) {
         return result;
     };
     CHECK(readTest().isEmpty());
+    CHECK(readTest("pending-here").contains("Wynn Towers has pending changes"));
+    CHECK(readTest("pending-away").isEmpty());
+    CHECK(readTest("pending-failed").contains("Cannot verify pending changes"));
+    CHECK(readTest("pending-empty").contains("Cannot verify pending changes"));
     for (const auto &fault:{"node","collision","malformed","pager","timeout","reject","missing"}) {
         const auto error=readTest(fault);
         CHECK(!error.isEmpty() && !error.contains("private-detail"));
@@ -193,6 +208,34 @@ int main(int argc,char **argv) {
     CHECK(!towersPromptMatches("cd /md/WYNN-ENCORE\r\n(TEST) [WYNN-ENCORE-CONV] #",towersConfigNode));
     CHECK(!towersPromptMatches("(TEST) [WYNN-ENCORE] #",towersConfigNode));
     CHECK(!towersPromptMatches("",towersConfigNode));
+    // Both forms issue the same configuration commands after selecting the node.
+    const auto convention=buildArubaConfig("Example1","350","Open","","",false,false,WynnEncore,{},checked);
+    const auto towers=buildArubaConfig("Example1","350","Open","","",false,false,WynnTowers,{},checked,"Example1");
+    CHECK(towers.contains("\nconfigure terminal\n") && towers.section("\nconfigure terminal\n",1)
+        ==convention.section("\nconfigure terminal\n",1));
+    const auto required=CommandCompletionSignal::RequiredPrompt;
+    const QString echo="aaa authentication dot1x \"Example1 \"\r\n\r\n";
+    const QString authPrompt="(TEST-CONTROLLER-001) ^[WYNN-ENCORE] (802.1X Authentication Profile \"Example1\") # #";
+    CHECK(!tailLooksLikeControllerPrompt(echo+authPrompt));
+    CHECK(commandCanFinishAfterQuiet(required,echo+authPrompt));
+    CHECK(towersPromptMatches(echo+authPrompt,towersConfigNode));
+    CHECK(parseTowersPrompt(echo+authPrompt).pending);
+    CHECK(!commandCanFinishAfterQuiet(required,authPrompt));
+    CHECK(!commandCanFinishAfterQuiet(required,echo));
+    CHECK(!commandCanFinishAfterQuiet(required,echo+authPrompt.chopped(4)));
+    CHECK(commandCanFinishAfterQuiet(CommandCompletionSignal::Prompt,echo));
+    CHECK(!towersPromptMatches(echo+authPrompt+" ignored",towersConfigNode));
+    CHECK(!towersPromptMatches(echo+"(TEST) [other] (profile \"[WYNN-ENCORE]\") # #",towersConfigNode));
+    CHECK(!towersPromptMatches(echo+"(TEST) [WYNN-ENCORE] (config) >",towersConfigNode));
+    CHECK(!towersPromptMatches(echo+"# #",towersConfigNode));
+    for (const auto &suffix:QStringList{"#","##","# #","# \b#","\x1b[0m# # "}) {
+        for (const auto &mode:QStringList{"config","AAA Profile \"Example1\"","Virtual AP profile \"Example (A)\"",
+                "802.1X Authentication Profile \""+QString(32,'x')+"\"","AP group \"ACS_Office\""}) {
+            CHECK(towersPromptMatches(echo+"(TEST) ^[WYNN-ENCORE] ("+mode+") "+suffix,towersConfigNode));
+        }
+    }
+    CHECK(towersPromptMatches("!\r\n(TEST) ^[WYNN-ENCORE] (config) #",towersConfigNode));
+    CHECK(towersPromptMatches("write memory\r\nDone\r\n(TEST) [WYNN-ENCORE] #",towersConfigNode));
     CHECK(!findCommandErrorLine("cd /md/WYNN-ENCORE","% Invalid input detected",false).isEmpty());
 #ifndef ACS_QA_BUILD
     auto review=[&](QString target) {

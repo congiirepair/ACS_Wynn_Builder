@@ -713,6 +713,32 @@ bool tailLooksLikeControllerPrompt(const QString& buffer)
     return promptShape.match(line).hasMatch();
 }
 
+// AOS can redraw the final # at the terminal margin, leaving "# #" in
+// the SSH stream. Keep the node separate from any quoted profile name.
+struct TowersPrompt {
+    QString node;
+    bool pending = false;
+};
+
+TowersPrompt parseTowersPrompt(const QString &reply)
+{
+    bool hasContent=false;
+    const QString line=controllerTailLine(reply,&hasContent);
+    if (!hasContent || line.size()>256) return {};
+    static const QRegularExpression shape(
+        R"rx(^\s*\([^()\r\n]{1,60}\)\s*([*^~]{0,3})\s*\[([^\[\]\r\n]{1,60})\]\s*)rx"
+        R"rx((?:\((?:[^()"\r\n]|"[^"\r\n]*")+\)\s*)?#(?:[ \t\x08]*#)?[ \t\x08]*$)rx");
+    const auto match=shape.match(line);
+    if (!match.hasMatch()) return {};
+    return {match.captured(2),match.captured(1).contains('^')};
+}
+
+bool towersPromptMatches(const QString &reply,const QString &node)
+{
+    const auto prompt=parseTowersPrompt(reply);
+    return !prompt.node.isEmpty() && prompt.node==node.section('/',-1);
+}
+
 // True when the buffer ends with a yes/no confirmation question. Used only for
 // commands whose very next script line answers the question (a bare "y"), so a
 // detected question means "the controller is ready for the answer".
@@ -757,6 +783,11 @@ CommandCompletionSignal completionSignalForCommand(const QString& rawLine,
         return CommandCompletionSignal::Question;
 
     return CommandCompletionSignal::Prompt;
+}
+
+bool commandCanFinishAfterQuiet(CommandCompletionSignal signal,const QString &response)
+{
+    return signal!=CommandCompletionSignal::RequiredPrompt || !parseTowersPrompt(response).node.isEmpty();
 }
 
 // Drop-in replacement for waitForShellQuiet() that additionally captures the
@@ -807,10 +838,11 @@ bool waitForCommandCompletion(ssh_channel channel,
             }
             quietTimer.restart();
         }
-        else if (signal != CommandCompletionSignal::RequiredPrompt && quietTimer.elapsed() >= quietWindowMs) {
-            return true;
-        }
         else {
+            // Use the same quiet window as Wynn & Encore. On Towers the final
+            // redraw must still be a complete prompt with an explicit node.
+            if (quietTimer.elapsed() >= quietWindowMs && commandCanFinishAfterQuiet(signal,*response))
+                return true;
             QThread::msleep(kCiscoReadPollMs);
         }
     }
@@ -2204,6 +2236,8 @@ void ControllerSessionManager::disconnectPersistent() {
     emit connectionStateChanged(false, previousCiscoMode, QString(), QString());
 }
 
+static QJsonObject bundledTowersConfig();
+
 void ControllerSessionManager::connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode) {
     if (connected && currentIp == ip && currentUser == user && currentCiscoMode == isCiscoMode) {
         emit connectFinished(true, (isCiscoMode ? "Cisco" : "Aruba") + QString(" controller session is already connected."));
@@ -2266,7 +2300,11 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
         return;
     }
 
-    ssh_channel_request_pty(channel);
+    // With 80 columns even a short Towers profile can wrap the command echo
+    // and prompt. Fall back to the normal PTY if a wide request is refused.
+    const bool towers=!isCiscoMode && ip==bundledTowersConfig()["controller_ip"].toString();
+    if (!towers || ssh_channel_request_pty_size(channel,"xterm",256,48)!=SSH_OK)
+        ssh_channel_request_pty(channel);
     if (ssh_channel_request_shell(channel) != SSH_OK) {
         const QString error = controllerLabel + " session failed to request shell access.";
         closeSession();
@@ -2321,12 +2359,6 @@ static bool sessionMatchesScript(const QString &script, const QString &ip, bool 
         if (line.startsWith("! CISCO WYNN WLAN TEMPLATE") && !cisco) return false;
     }
     return true;
-}
-
-static bool towersPromptMatches(const QString &reply, const QString &node) {
-    const QString prompt=controllerTailLine(reply);
-    return tailLooksLikeControllerPrompt(reply) && prompt.endsWith('#')
-        && prompt.contains("["+node.section('/',-1)+"]");
 }
 
 static const QStringList towersDefinitionTypes{"ap-group","wlan virtual-ap","wlan ssid-profile",
@@ -2410,6 +2442,7 @@ static QString checkTowersDefinitions(const QString &script,const QString &listi
 static QString verifyTowersBeforeConfig(const QString &script,const QString &node,
                                        const std::function<bool(const QString&,QString&)> &readCommand) {
     QString listing;
+    bool pending=false;
     for (const QString &filter:QStringList{"","ap-group","virtual-ap","ssid-profile","aaa"}) {
         const QString command=filter.isEmpty()?"no paging":"show configuration effective | include "+filter;
         const QString step=filter.isEmpty()?"disable paging":"read "+filter+" definitions";
@@ -2421,7 +2454,9 @@ static QString verifyTowersBeforeConfig(const QString &script,const QString &nod
         if (reply.contains("--More--",Qt::CaseInsensitive)) return failed("paged output");
         if (!findCommandErrorLine(command,reply,false).isEmpty()) return failed("controller rejected the command");
         if (!finished) return failed("incomplete response or timeout");
-        if (!towersPromptMatches(reply,node)) return failed("wrong configuration node");
+        const auto prompt=parseTowersPrompt(reply);
+        if (prompt.node!=node.section('/',-1)) return failed("wrong configuration node");
+        pending=pending || prompt.pending;
         if (filter.isEmpty()) continue;
         // Only take definitions from their own query. An incidental match in
         // another response cannot stand in for a missing inventory.
@@ -2430,6 +2465,27 @@ static QString verifyTowersBeforeConfig(const QString &script,const QString &nod
             const auto line=raw.trimmed();
             if (towersDefinitionType(line).contains(filter)) listing+=line+"\n";
         }
+    }
+    // Before entering configuration mode, a caret can refer to any node.
+    // Never save an earlier partial deployment or another admin's pending work here.
+    if (pending) {
+        const QString command="show configuration unsaved-nodes";
+        QString reply;
+        const QString unresolved="Cannot verify pending changes. Review unsaved nodes before retrying. No configuration commands sent.";
+        if (!readCommand(command,reply) || !towersPromptMatches(reply,node)
+            || reply.contains("--More--",Qt::CaseInsensitive) || !findCommandErrorLine(command,reply,false).isEmpty())
+            return unresolved;
+        bool foundNode=false;
+        for (auto path:normalizeTowersListing(reply).split('\n')) {
+            path=path.trimmed();
+            if (!path.startsWith('/')) continue;
+            if (path.endsWith('/')) path.chop(1);
+            if (path.contains(' ') || path.contains('\t')) return unresolved;
+            if (path.compare(node,Qt::CaseInsensitive)==0)
+                return "Wynn Towers has pending changes. Review them before retrying. No configuration commands sent.";
+            if (path.startsWith("/md/") || path.startsWith("/mm/")) foundNode=true;
+        }
+        if (!foundNode) return unresolved;
     }
     return checkTowersDefinitions(script,listing);
 }
