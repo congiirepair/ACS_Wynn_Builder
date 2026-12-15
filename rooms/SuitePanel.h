@@ -17,6 +17,7 @@ public:
     RoomPanel(QString host,QString node,QWidget *parent);
     ~RoomPanel() override;
     void focusSearch();
+    void endSession();
     bool working() const { return task!=nullptr; }
 private:
     Rooms::Snapshot state;
@@ -26,6 +27,7 @@ private:
     QComboBox *group,*security,*speed,*profile,*operation,*officeDest;
     QCheckBox *hidden;
     QTreeWidget *table;
+    QLineEdit *loginUser,*loginPassword;
     QLineEdit *query,*customer,*ssid,*key,*vlan;
     QPushButton *read,*refreshButton,*orders,*review,*selectAll,*officeButton;
     QMap<QString,QString> observed;
@@ -42,6 +44,8 @@ private:
     void preview();
     void manageOrders();
     void afterChange(const Rooms::Request &r, const Rooms::Plan &p);
+    void startOperation(const Rooms::Session &login,bool write,Rooms::Request request);
+    void signInError(const QString &text,bool write);
     void run(bool write,Rooms::Request request={});
     Rooms::Request request() const;
 };

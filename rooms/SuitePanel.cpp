@@ -33,11 +33,15 @@ public:
         setObjectName("roomWindow");
         setWindowTitle("Wynn Towers | Room WiFi");
         setWindowFlag(Qt::WindowMaximizeButtonHint);
-        resize(1100,710);
+        resize(478,362);
         auto *layout=new QVBoxLayout(this);
         layout->setContentsMargins(0,0,0,0);
         panel=new RoomPanel(host,node,this);
         layout->addWidget(panel);
+    }
+    void showEvent(QShowEvent *event) override {
+        QDialog::showEvent(event);
+        panel->focusSearch();
     }
     void reject() override { if (!panel->working()) QDialog::reject(); }
     void closeEvent(QCloseEvent *event) override {
@@ -49,9 +53,8 @@ public:
 void showRoomSuite(QWidget *parent,const QString &host,const QString &node) {
     auto *dialog=static_cast<RoomWindow*>(parent->findChild<QDialog*>("roomWindow"));
     if (!dialog) dialog=new RoomWindow(parent,host,node);
-    dialog->panel->focusSearch();
     dialog->exec();
-    dialog->findChild<QLineEdit*>("orderKey")->clear();
+    dialog->panel->endSession();
 }
 
 RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) {
@@ -66,7 +69,9 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
       QLabel#location {color:#90c5ff; font-weight:600; font-size:14px;}
       QWidget#orderForm,QScrollArea#orderScroll {background:#14191f; border:none;}
       QPushButton#readInventory:enabled, QPushButton#reviewOrder:enabled {background:#86c1ff;color:#102339;border:1px solid #86c1ff;}
-      QPushButton#reviewOrder:hover {background:#afd7ff;}
+      QPushButton#readInventory:enabled:hover, QPushButton#reviewOrder:hover {background:#afd7ff;}
+      QLabel#signInTitle {color:#f2f5fa; font-weight:600; font-size:19px;}
+      QLineEdit#signInUsername,QLineEdit#signInPassword {min-height:24px;}
       QPushButton#reviewOrder:focus {border-color:white;}
     )");
     auto *root=new QVBoxLayout(this);
@@ -78,31 +83,67 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     mode=label(server.host,"secondary");
     mode->setWordWrap(true);
     bar->addWidget(mode,1);
-    read=new QPushButton("Read controller");
+    read=new QPushButton("Sign in");
+    read->setAutoDefault(false);
+    read->setEnabled(false);
     read->setObjectName("readInventory");
     read->setToolTip("Read current AP assignments and WLAN associations. No controller changes.");
     orders=new QPushButton("Manage orders",this);
     orders->setObjectName("manageOrders");
     refreshButton=new QPushButton("Refresh inventory");
-    connect(refreshButton,&QPushButton::clicked,read,&QPushButton::click);
+    connect(refreshButton,&QPushButton::clicked,this,[this]{run(false);});
     bar->addWidget(orders); bar->addWidget(refreshButton);
     connect(orders,&QPushButton::clicked,this,[this]{manageOrders();});
     root->addLayout(bar);
     emptyState=new QWidget;
     auto *emptyLayout=new QVBoxLayout(emptyState);
-    emptyLayout->setContentsMargins(32,16,32,42);
+    emptyLayout->setContentsMargins(26,8,26,24);
+    emptyLayout->setSpacing(8);
     emptyLayout->addStretch();
-    emptyTitle=label("Wynn Towers inventory","panelTitle");
-    emptyDetails=label("Load rooms, AP groups and WLANs from the controller.\nReading inventory makes no configuration changes.","secondary");
+    auto *fields=new QWidget;
+    fields->setFixedWidth(356);
+    auto *signIn=new QGridLayout(fields);
+    signIn->setContentsMargins(0,0,0,0);
+    signIn->setVerticalSpacing(6);
+    emptyTitle=label("Sign in to Wynn Towers","signInTitle");
+    signIn->addWidget(emptyTitle,0,0);
+    emptyDetails=label("Signing in loads rooms, AP groups and WLANs.","secondary");
     emptyDetails->setWordWrap(true);
-    emptyDetails->setFixedWidth(440);
-    emptyDetails->setMinimumHeight(66);
-    emptyDetails->setAlignment(Qt::AlignCenter);
-    emptyLayout->addWidget(emptyTitle,0,Qt::AlignHCenter);
-    emptyLayout->addWidget(emptyDetails,0,Qt::AlignHCenter);
-    read->setMinimumWidth(172);
-    emptyLayout->addWidget(read,0,Qt::AlignHCenter);
+    emptyDetails->setMinimumHeight(36);
+    signIn->addWidget(emptyDetails,1,0);
+    loginUser=field("signInUsername",{});
+    loginPassword=field("signInPassword",{});
+    configurePasswordField(loginPassword,PasswordKind::Controller);
+    input(signIn,2,0,"Username",loginUser);
+    input(signIn,4,0,"Password",loginPassword);
+    auto *actions=new QHBoxLayout;
+    actions->setContentsMargins(0,14,0,0);
+    auto *cancel=new QPushButton("Cancel");
+    cancel->setObjectName("cancelSignIn");
+    cancel->setAutoDefault(false);
+    actions->addStretch();
+    actions->addWidget(cancel);
+    read->setMinimumWidth(112);
+    actions->addWidget(read);
+    signIn->addLayout(actions,6,0);
+    emptyLayout->addWidget(fields,0,Qt::AlignHCenter);
     emptyLayout->addStretch();
+    connect(cancel,&QPushButton::clicked,this,[this]{ window()->close(); });
+    const auto validate=[this]{
+        read->setEnabled(!task && !loginUser->text().trimmed().isEmpty() && !loginPassword->text().isEmpty());
+    };
+    connect(loginUser,&QLineEdit::textChanged,this,validate);
+    connect(loginPassword,&QLineEdit::textChanged,this,validate);
+    connect(loginUser,&QLineEdit::returnPressed,this,[this]{loginPassword->setFocus();});
+    connect(loginPassword,&QLineEdit::returnPressed,read,&QPushButton::click);
+    connect(read,&QPushButton::clicked,this,[this]{
+        if (task || state.ready() || loginUser->text().trimmed().isEmpty() || loginPassword->text().isEmpty()) return;
+        auto login=server;
+        login.username=loginUser->text().trimmed();
+        login.password=loginPassword->text();
+        loginPassword->clear();
+        startOperation(login,false,{});
+    });
     root->addWidget(emptyState,1);
     editor=new QWidget;
     auto *columns=new QHBoxLayout(editor);
@@ -282,7 +323,6 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         describe();
     });
     connect(review,&QPushButton::clicked,this,[this]{preview();});
-    connect(read,&QPushButton::clicked,this,[this]{run(false);});
     populate();
 }
 
@@ -290,8 +330,30 @@ RoomPanel::~RoomPanel() {
     if (task) { task->requestInterruption(); task->wait(); }
 }
 void RoomPanel::focusSearch() {
-    if (!state.ready()) { read->setFocus(); return; }
+    if (!state.ready()) { loginUser->setFocus(); return; }
     query->setFocus(); query->selectAll();
+}
+
+void RoomPanel::endSession() {
+    loginUser->clear(); loginPassword->clear();
+    key->clear(); ssid->clear(); vlan->clear(); customer->clear();
+    security->setCurrentIndex(0); speed->setCurrentIndex(2); hidden->setChecked(false);
+    observed.clear(); found.clear(); state={};
+    query->clear();
+    emptyTitle->setText("Sign in to Wynn Towers");
+    emptyDetails->setText("Signing in loads rooms, AP groups and WLANs.");
+    emptyDetails->setStyleSheet({});
+    populate();
+    window()->setWindowState(Qt::WindowNoState);
+    window()->resize(478,362);
+}
+
+void RoomPanel::signInError(const QString &text,bool write) {
+    emptyTitle->setText(write?"Deployment stopped":"Sign in to Wynn Towers");
+    emptyDetails->setStyleSheet("color:#ffafa3;");
+    emptyDetails->setText(text);
+    if (loginUser->text().trimmed().isEmpty()) loginUser->setFocus();
+    else loginPassword->setFocus();
 }
 
 void RoomPanel::setMessage(const QString &text,bool error) {
@@ -303,8 +365,24 @@ void RoomPanel::setMessage(const QString &text,bool error) {
 void RoomPanel::populate(QString preferred) {
     QSignalBlocker block(group);
     const bool ready=state.ready();
+    const bool firstRead=ready && !emptyState->isHidden();
     emptyState->setVisible(!ready);
+    if (firstRead) {
+        loginUser->clear();
+        loginPassword->clear();
+    }
     editor->setVisible(ready);
+    if (firstRead && !window()->isMaximized()) {
+        auto *dialog=window();
+        const auto area=dialog->screen()->availableGeometry();
+        const auto size=QSize(1100,710).boundedTo(area.size()-QSize(24,60));
+        auto center=dialog->frameGeometry().center();
+        QRect rect(QPoint(),size);
+        rect.moveCenter(center);
+        rect.moveLeft(qBound(area.left(),rect.left(),area.right()-rect.width()+1));
+        rect.moveTop(qBound(area.top()+32,rect.top(),area.bottom()-rect.height()+1));
+        dialog->setGeometry(rect);
+    }
     orders->setVisible(ready);
     orders->setEnabled(ready && !task);
     refreshButton->setVisible(ready);
@@ -698,7 +776,7 @@ void RoomPanel::manageOrders() {
 
 #ifndef ACS_ROOM_CHECKS
 void RoomPanel::run(bool write,Request r) {
-    if (task || (write && (!server.canDeploy() || !plan(state,r).valid()))) return;
+    if (task || !state.ready() || (write && (!server.canDeploy() || !plan(state,r).valid()))) return;
     QDialog dialog(this);
     dialog.setWindowTitle(write?"Confirm live deployment":"Read Towers inventory");
     auto *layout=new QFormLayout(&dialog);
@@ -718,7 +796,13 @@ void RoomPanel::run(bool write,Request r) {
     if (dialog.exec()!=QDialog::Accepted) return;
     auto login=server; login.username=user->text().trimmed(); login.password=password->text();
     password->clear();
+    startOperation(login,write,r);
+}
+
+void RoomPanel::startOperation(const Session &login,bool write,Request r) {
     auto result=std::make_shared<Result>();
+    emptyState->setEnabled(false);
+    emptyDetails->setStyleSheet({});
     read->setEnabled(false); refreshButton->setEnabled(false); orders->setEnabled(false); editor->setEnabled(false);
     emptyTitle->setText("Reading Wynn Towers inventory…");
     emptyDetails->setText("Retrieving access points, AP groups and WLANs.");
@@ -733,7 +817,7 @@ void RoomPanel::run(bool write,Request r) {
     });
     connect(task,&QThread::finished,this,[this,result,r,write,change]{
         task->deleteLater(); task=nullptr;
-        read->setEnabled(true); editor->setEnabled(true);
+        emptyState->setEnabled(true); editor->setEnabled(true);
         state=result->ok?result->inventory:Snapshot();
         for (auto it=observed.begin();it!=observed.end();) {
             if (original(state.aps.value(it.key()).group)!=it.value()) it=observed.erase(it);
@@ -745,11 +829,8 @@ void RoomPanel::run(bool write,Request r) {
             ssid->clear(); customer->clear(); query->clear(); found.clear();
             populate();
         }
-        if (!result->ok) {
-            emptyTitle->setText(write?"Deployment stopped":"Inventory unavailable");
-            emptyDetails->setText(result->message);
-            read->setFocus();
-        }
+        if (!result->ok) signInError(result->message,write);
+        else if (!write) focusSearch();
         if (write && !result->ok) QMessageBox::warning(this,"Towers change stopped",result->message);
         if (write && result->ok) setMessage("Change verified. "+message->text());
         else setMessage(result->message,!result->ok);

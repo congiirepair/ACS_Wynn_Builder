@@ -1,8 +1,8 @@
-# Wynn Towers Room WiFi • 2.5.9-testing.3
+# Wynn Towers Room WiFi • 2.5.9-testing.4
 
 ## Read inventory
 
-Open **Aruba → Wynn Towers → Room WiFi**. Select **Read controller** and sign in. The screen starts empty. All displayed inventory comes from the controller. Use **Refresh inventory** to reload it. Deployment requires a separate review, confirmation and sign-in.
+Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and password and select **Sign in**. Signing in loads inventory only. Closing Room WiFi clears the view and returns you to the Towers tab. All displayed inventory comes from the controller. Use **Refresh inventory** to reload it. Deployment requires a separate review, confirmation and sign-in.
 
 ## Create a group and WLAN
 

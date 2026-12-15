@@ -36,6 +36,17 @@ static Snapshot sample() {
 }
 
 // The test runner supplies its own controller instead of linking the deployment UI transport.
+static int inventoryAttempts=0;
+void RoomPanel::startOperation(const Session &login,bool write,Request) {
+    if (write || login.username!="operator" || login.password!="fixture-only") return;
+    if (++inventoryAttempts==1) {
+        signInError("Controller sign-in failed.",false);
+        return;
+    }
+    state=sample();
+    populate();
+    focusSearch();
+}
 void RoomPanel::run(bool write,Request r) {
     if (!write) {
         state=sample();
@@ -380,10 +391,21 @@ int main(int argc,char** argv) {
     CHECK(site && button && !button->isVisible());
     site->setCurrentIndex(WynnTowers);
     CHECK(button->isVisible());
+    bool loginFirst=false;
     QTimer::singleShot(0,&w,[&]{
-        if (auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget())) dialog->reject();
+        if (auto *dialog=qobject_cast<QDialog*>(app.activeModalWidget())) {
+            auto *user=dialog->findChild<QLineEdit*>("signInUsername");
+            auto *password=dialog->findChild<QLineEdit*>("signInPassword");
+            auto *cancel=dialog->findChild<QPushButton*>("cancelSignIn");
+            loginFirst=user && password && cancel && user->isVisible() && password->isVisible();
+            if (!loginFirst) { dialog->reject(); return; }
+            user->setText("discard");
+            password->setText("fixture-only");
+            cancel->click();
+        }
     });
     button->click();
+    CHECK(loginFirst && inventoryAttempts==0 && site->currentIndex()==WynnTowers);
     auto *room=w.findChild<QDialog*>("roomWindow");
     CHECK(room);
     room->show();
@@ -401,8 +423,24 @@ int main(int argc,char** argv) {
     CHECK(read && read->isVisible() && table && table->topLevelItemCount()==0);
     CHECK(!review->isEnabled() && !w.findChild<QPushButton*>("officeButton")->isEnabled());
     CHECK(!room->windowTitle().contains("Testing"));
-    snap("empty");
+    auto *user=w.findChild<QLineEdit*>("signInUsername");
+    auto *password=w.findChild<QLineEdit*>("signInPassword");
+    CHECK(user && password && user->text().isEmpty() && password->text().isEmpty());
+    CHECK(password->echoMode()==QLineEdit::Password && !read->isEnabled() && read->text()=="Sign in");
+    snap("signin",478,362);
+    CHECK(user->width()>=300 && room->focusWidget()==user);
+    user->setText("   ");
+    password->setText("fixture-only");
+    CHECK(!read->isEnabled());
+    user->setText(" operator ");
+    CHECK(read->isEnabled());
+    password->returnPressed();
+    CHECK(inventoryAttempts==1 && password->text().isEmpty() && !read->isEnabled());
+    CHECK(user->text().trimmed()=="operator" && !review->isEnabled() && !table->isVisible());
+    snap("signinError",478,362);
+    password->setText("fixture-only");
     read->click(); app.processEvents();
+    CHECK(inventoryAttempts==2 && user->text().isEmpty() && password->text().isEmpty() && !user->isVisible());
     CHECK(table->isVisible() && table->topLevelItemCount()==0 && query->text().isEmpty());
     auto find=[&](QString rooms) {query->setText(rooms);query->returnPressed();app.processEvents();};
     query->clear();
