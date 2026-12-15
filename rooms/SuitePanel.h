@@ -23,7 +23,7 @@ private:
     Rooms::Snapshot state;
     Rooms::Session server;
     QThread *task=nullptr;
-    QStringList found;
+    Rooms::RoomFilter roomSearch;
     QComboBox *group,*security,*speed,*profile,*operation,*officeDest;
     QCheckBox *hidden;
     QTreeWidget *table;
@@ -34,10 +34,10 @@ private:
     QLabel *emptyTitle,*emptyDetails;
     QLabel *assignment,*codeLabel,*locationLabel;
     QLabel *mode,*message,*count,*target,*inventory,*matches,*context;
-    QWidget *emptyState,*editor,*form,*buttons,*networks;
+    QWidget *header,*emptyState,*editor,*form,*buttons,*networks;
     void setMessage(const QString &,bool error=false);
     void populate(QString selected={});
-    void search();
+    void search(bool submitted);
     void display();
     void describe();
     void options();

@@ -473,17 +473,17 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
         const auto choice=coverage->currentData().toString();
         QString text;
         if (choice=="suggest") {
-            text=suggestion.buyouts.isEmpty() ? "Only the listed AP groups will be selected. All buyouts will be off."
-                : "Only the listed buyouts will be selected.";
-            if (verifyGroup) text="Check this group against the original room name. "+text;
-            if (catalog.selectedCount) text+=" This replaces the current AP selections.";
+            text=suggestion.buyouts.isEmpty() ? "Buyouts off."
+                : "Listed buyouts only.";
+            if (verifyGroup) text="Verify the room name. "+text;
+            if (catalog.selectedCount) text+=" Replaces current AP selections.";
         } else if (choice=="keep") {
-            text="Keeps your current AP groups and buyouts. Verify they belong to this order.";
+            text="Verify existing AP groups and buyouts.";
         } else {
             text=reason;
             if (catalog.selectedCount) text+=" Previous AP selections will be cleared.";
         }
-        hint->setText(text+" Check the password. Applying sets WPA2-PSK.");
+        hint->setText(text+" WPA2-PSK. Verify the password.");
     };
     QObject::connect(coverage,&QComboBox::currentIndexChanged,&dialog,explain);
     layout->addWidget(fields);

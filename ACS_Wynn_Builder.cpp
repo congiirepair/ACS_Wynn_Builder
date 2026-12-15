@@ -9,6 +9,7 @@
 #include "OrderImport.h"
 #include "PasswordField.h"
 #include <QGuiApplication>
+#include <QFontDatabase>
 #include <QCoreApplication>
 #include <QClipboard>
 #include <QMimeData>
@@ -1204,25 +1205,28 @@ QString summarizeCiscoWlanIds(const QString& rawSummary) {
 // ====================================================
 
 ArubaHighlighter::ArubaHighlighter(QTextDocument* parent) : QSyntaxHighlighter(parent) {
-    keywordFormat.setForeground(QColor("#91c7ff"));
+    keywordFormat.setForeground(QColor("#f3cd86"));
     keywordFormat.setFontWeight(QFont::Bold);
-    stringFormat.setForeground(QColor("#e5be92"));
-    commentFormat.setForeground(QColor("#a3b4c6"));
+    stringFormat.setForeground(QColor("#aedbc7"));
+    commentFormat.setForeground(QColor("#bcbec4"));
 }
 
 void ArubaHighlighter::highlightBlock(const QString& text) {
     if (document()->property("preview").toBool()) {
         const int tab = text.indexOf('\t');
-        if (tab > 0)
+        if (tab > 0) {
             setFormat(0, tab, commentFormat);
-        else if (text.startsWith("AP groups"))
-            setFormat(0, text.size(), keywordFormat);
-        else if (text == "No groups selected")
-            setFormat(0, text.size(), commentFormat);
+            if (text.startsWith("SSID\t"))
+                setFormat(tab + 1, text.size() - tab - 1, keywordFormat);
+        } else if (text.startsWith("AP groups")) {
+            QTextCharFormat heading;
+            heading.setFontWeight(QFont::DemiBold);
+            setFormat(0, text.size(), heading);
+        }
         return;
     }
     if (text.startsWith("! ERROR:")) {
-        setFormat(0, text.size(), QColor("#ffaaaa"));
+        setFormat(0, text.size(), QColor("#ffb6ae"));
         return;
     }
     QRegularExpression stringRegex("\".*?\"");
@@ -1865,104 +1869,37 @@ bool fetchCiscoWlanSummaryTrusted(const QString& ip, const QString& user, const 
     return true;
 }
 
-// The controller form and command editor share the same dark workspace.
+void loadWorkspaceFonts() {
+    static const bool loaded = [] {
+#ifdef ACS_BUNDLED_SATOSHI
+        for (const auto* face : {"Regular", "Medium", "Bold"}) {
+            const auto path = QString(":/fonts/Satoshi-%1.otf").arg(face);
+            if (QFontDatabase::addApplicationFont(path) < 0)
+                qWarning() << "Unable to load embedded font" << path;
+        }
+#endif
+        QFont font("Satoshi");
+        font.setPixelSize(14);
+        font.setWeight(QFont::Normal);
+        QApplication::setFont(font);
+        return true;
+    }();
+    Q_UNUSED(loaded);
+}
+
 static QString buildAppStyleSheet() {
-    return R"(
-        QWidget { color: #e8edf3; font-family: "Segoe UI"; font-size: 13px; }
-        QMainWindow, QWidget#centralWidget, QDialog, QWizardPage, QMenu, QCalendarWidget {
-            background: #1b2027;
-        }
-        QScrollArea#workspaceScrollArea, QTabWidget::pane { border: 0; background: transparent; }
-        QLabel, QCheckBox { color: #c6cfd9; background: transparent; border: none; }
-        QLabel#appName { font-size: 16px; color: #f5f7fa; font-weight: 600; }
-        QLabel#networkTitle, QLabel#panelTitle { font-size: 15px; color: #f5f7fa; font-weight: 600; }
-        QLabel#secondary, QLabel#ciscoConnectionStatusLabel { color: #aab7c7; }
-        QFrame#mainToolbar { background: #161a20; border-bottom: 1px solid #343d48; }
-        QFrame#outputPanel { background: #13171d; }
-        QSplitter#workspaceSplitter::handle { background: #38414d; }
-        QSplitter#workspaceSplitter::handle:hover { background: #7ebcff; }
-        QTabBar::tab {
-            background: transparent; color: #bac6d4; padding: 7px 14px;
-            border: none; border-bottom: 2px solid transparent; font-weight: 600;
-        }
-        QTabBar::tab:hover { background: #272f39; color: #ffffff; }
-        QTabBar::tab:selected { color: #91c7ff; border-bottom-color: #73b6ff; }
-        QTabBar::tab:disabled { color: #83909e; }
-        QTabBar#modeSwitcher::tab { padding: 12px 20px; font-size: 14px; }
-        QTabBar#modeSwitcher::tab:selected { color: #f6f9ff; }
-        QLineEdit, QComboBox, QTreeWidget, QPlainTextEdit, QListWidget, QComboBox QAbstractItemView {
-            background: #12171d; border: 1px solid #485564; border-radius: 4px;
-            padding: 5px 8px; selection-background-color: #285883; selection-color: #ffffff;
-            placeholder-text-color: #97a6b7;
-        }
-        QLineEdit, QComboBox { min-height: 19px; }
-        QLineEdit:read-only { background: #20262e; border-color: #39434f; color: #c1ccda; }
-        QLineEdit:hover, QComboBox:hover { border-color: #68798c; }
-        QLineEdit:focus, QComboBox:focus, QTreeWidget:focus, QPlainTextEdit:focus { border-color: #87c4ff; }
-        QLineEdit[fieldInvalid="true"], QLineEdit[fieldInvalid="true"]:focus {
-            background: #302327; border: 1px solid #ff8e91;
-        }
-        QLineEdit:disabled, QComboBox:disabled { background: #20262d; color: #91a0b0; border-color: #37404a; }
-        QComboBox::drop-down { width: 24px; border: none; }
-        QComboBox::down-arrow { image: url(:/chevron.svg); width: 14px; height: 14px; }
-        QComboBox QAbstractItemView { padding: 3px; }
-        QComboBox QAbstractItemView::item { min-height: 24px; }
-        QCheckBox { spacing: 7px; padding: 2px 0; }
-        QCheckBox:disabled { color: #919cab; }
-        QCheckBox:focus { color: #a4d2ff; }
-        QCalendarWidget QWidget#qt_calendar_navigationbar { background: #2b333d; }
-        QCalendarWidget QAbstractItemView { background: #161b22; selection-background-color: #285883; }
-        QToolButton#removalDateButton { padding: 6px 9px; }
-        QMenu::item:selected { background: #285883; }
-        QTreeWidget::indicator, QCheckBox::indicator {
-            width: 14px; height: 14px; border-radius: 3px; border: 1px solid #8190a1; background: #14191f;
-        }
-        QCheckBox::indicator:hover, QCheckBox::indicator:focus, QTreeWidget::indicator:hover { border-color: #a8d5ff; }
-        QTreeWidget::indicator:checked, QCheckBox::indicator:checked {
-            background: #80bdff; border-color: #80bdff; image: url(:/tick.svg);
-        }
-        QCheckBox::indicator:disabled { border-color: #586270; }
-        QTreeWidget { padding: 4px; }
-        QTreeWidget::item { padding: 5px 4px; }
-        QTreeWidget::item:hover { background: #24303c; }
-        QTreeWidget::item:selected { background: #294663; }
-        QPushButton, QToolButton#removalDateButton {
-            background: #2b333d; color: #eef2f7; border: 1px solid #4b5765;
-            border-radius: 4px; padding: 6px 13px; min-height: 18px; font-weight: 600;
-        }
-        QPushButton#btn_update_app, QPushButton#btn_reset, QPushButton#btn_copy {
-            color: #c2cfdd; background: transparent; border-color: transparent;
-        }
-        QPushButton:hover, QToolButton#removalDateButton:hover, QPushButton#btn_reset:hover,
-        QPushButton#btn_update_app:hover, QPushButton#btn_copy:hover { background: #36414d; color: #ffffff; }
-        QPushButton:pressed, QToolButton#removalDateButton:pressed { background: #222a33; }
-        QPushButton#btn_generate, QPushButton#btn_generate_cisco {
-            background: #86c1ff; color: #0e2033; border-color: #86c1ff; padding: 6px 18px;
-        }
-        QPushButton#btn_generate:hover, QPushButton#btn_generate_cisco:hover { background: #a7d4ff; }
-        QPushButton#btn_generate:pressed, QPushButton#btn_generate_cisco:pressed { background: #65aaef; }
-        QPushButton:disabled, QPushButton#btn_update_app:disabled {
-            background: #222931; color: #8995a4; border-color: #343d48;
-        }
-        QPushButton:focus, QPushButton#btn_reset:focus, QPushButton#btn_copy:focus, QPushButton#btn_update_app:focus,
-        QPushButton#btn_generate:focus, QPushButton#btn_generate_cisco:focus, QToolButton#removalDateButton:focus {
-            border-color: #ffffff;
-        }
-        QPlainTextEdit { font-family: "Consolas"; font-size: 13px; }
-        QPlainTextEdit#text_output { background: #13171d; padding: 0; border: none; }
-        QPlainTextEdit#text_output[preview="true"] { font-family: "Segoe UI"; font-size: 13px; }
-        QProgressBar { background: #242d37; border: none; color: white; text-align: center; }
-        QProgressBar::chunk { background: #225d92; }
-        QScrollBar { background: #181e25; border: none; margin: 0; }
-        QScrollBar:vertical { width: 10px; }
-        QScrollBar:horizontal { height: 10px; }
-        QScrollBar::handle { background: #506071; border: 2px solid #181e25; border-radius: 4px; min-height: 26px; min-width: 26px; }
-        QScrollBar::handle:hover { background: #8296ad; }
-        QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-        QStatusBar { background: #161a20; color: #b7c4d3; border-top: 1px solid #343d48; padding: 2px 10px; }
-        QToolTip { background: #2b333e; color: #f6f8fb; border: 1px solid #505d6e; padding: 4px; }
-    )";
+    QFile theme(":/graphite.qss");
+    if (!theme.open(QIODevice::ReadOnly))
+        qFatal("Missing embedded Graphite stylesheet");
+    return QString::fromUtf8(theme.readAll());
+}
+
+static QFrame* sectionRule() {
+    auto* rule = new QFrame;
+    rule->setObjectName("sectionRule");
+    rule->setFixedHeight(1);
+    rule->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    return rule;
 }
 
 // ====================================================
@@ -3041,7 +2978,7 @@ CiscoWizardPage1::CiscoWizardPage1(const QStringList& interfaces, QString title,
         vlan->addItem(formatCiscoInterfaceLabel(interfaceName), interfaceName);
     vlan->setCurrentIndex(-1);
     if (vlan->lineEdit())
-        vlan->lineEdit()->setPlaceholderText("Enter VLAN or select interface");
+        vlan->lineEdit()->setPlaceholderText("VLAN or interface");
 
     QCheckBox* splashPage = new QCheckBox("This WLAN uses a splash page (no password required)", this);
 
@@ -3726,6 +3663,7 @@ bool WizardPage6::validatePage() { return true; }
 ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     : QMainWindow(parent), ui(new Ui::ACS_Wynn_BuilderClass)
 {
+    loadWorkspaceFonts();
     ui->setupUi(this);
     setWindowIcon(QIcon(":/logo.png"));
     setWindowTitle("ACS Hotel WiFi Builder");
@@ -3786,8 +3724,9 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
 
     // Script creation stays with the form. Copy and deploy act on the editor.
     auto* actionPanelFrame = new QFrame(this);
+    actionPanelFrame->setObjectName("formFooter");
     auto* actions = new QHBoxLayout(actionPanelFrame);
-    actions->setContentsMargins(20, 8, 20, 12);
+    actions->setContentsMargins(22, 10, 22, 11);
     actions->setSpacing(8);
     actions->addWidget(ui->btn_reset);
     actions->addStretch();
@@ -3798,7 +3737,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto* outputPanel = new QFrame(this);
     outputPanel->setObjectName("outputPanel");
     auto* outputPanelLayout = new QVBoxLayout(outputPanel);
-    outputPanelLayout->setContentsMargins(20, 10, 20, 12);
+    outputPanelLayout->setContentsMargins(22, 9, 22, 11);
     outputPanelLayout->setSpacing(12);
     auto* outputHeader = new QHBoxLayout;
     outputTitleLabel = new QLabel("Live preview", outputPanel);
@@ -3808,6 +3747,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ui->btn_copy->setIcon(QIcon(":/copy.svg"));
     outputHeader->addWidget(ui->btn_copy);
     outputPanelLayout->addLayout(outputHeader);
+    outputPanelLayout->addWidget(sectionRule());
 
     // Deployment progress. Hidden until a deploy actually reports progress, so
     // the preview panel looks exactly as it does today the rest of the time.
@@ -3831,6 +3771,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     outputActions->setContentsMargins(0, 0, 0, 0);
     outputActions->addStretch();
     outputActions->addWidget(ui->btn_deploy);
+    outputPanelLayout->addWidget(sectionRule());
     outputPanelLayout->addWidget(deployRow);
     connect(ui->text_output, &QPlainTextEdit::textChanged, deployRow, [this, deployRow]() {
         const auto* document = ui->text_output->document();
@@ -3865,16 +3806,21 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ui->entry_vlan->setValidator(new QIntValidator(1, 4094, this));
     ui->entry_path->setReadOnly(true);
     ui->entry_path->setToolTip("Controller configuration path is managed by site policy.");
-    ui->entry_essid->setPlaceholderText("Broadcast SSID");
     ui->entry_vlan->setPlaceholderText("1-4094 (optional)");
     ui->entry_ip->setAccessibleName("Controller IP");
     ui->entry_psk->setPlaceholderText("At least 8 characters");
+    auto* controllerHeading = new QHBoxLayout;
+    controllerHeading->setSpacing(12);
+    ui->gridLayoutSSH->removeWidget(ui->controllerTitle);
+    controllerHeading->addWidget(ui->controllerTitle);
+    controllerHeading->addWidget(sectionRule(), 1);
+    ui->gridLayoutSSH->addLayout(controllerHeading, 0, 0, 1, 3);
     ui->gridLayoutSSH->setContentsMargins(0, 0, 0, 0);
     ui->gridLayoutSSH->setHorizontalSpacing(12);
     ui->gridLayoutSSH->setVerticalSpacing(5);
     configurePasswordField(ui->entry_ssh_pass, PasswordKind::Controller);
     auto* network = ui->gridLayout1;
-    network->setContentsMargins(0, 8, 0, 0);
+    network->setContentsMargins(0, 4, 0, 0);
     network->setVerticalSpacing(5);
     network->setHorizontalSpacing(12);
     stationsRole = createStationsRolePicker(ui->card1);
@@ -3899,14 +3845,18 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     options->addWidget(chkArubaSplashPage);
     options->addStretch();
     network->addLayout(options, 7, 0, 1, 2);
-#ifndef ACS_ROOM_WORKFLOW
     network->removeWidget(ui->networkTitle);
-    network->addWidget(ui->networkTitle,0,0);
+    auto* networkHeading = new QHBoxLayout;
+    networkHeading->setSpacing(12);
+    networkHeading->addWidget(ui->networkTitle);
+    networkHeading->addWidget(sectionRule(), 1);
+    network->addLayout(networkHeading, 0, 0, 1, 2);
+#ifndef ACS_ROOM_WORKFLOW
     towersAction=new QComboBox(ui->card1);
     towersAction->setObjectName("towersAction");
     towersAction->setAccessibleName("Towers script type");
     towersAction->addItems({"Create WLAN","Link existing WLAN","Create group only"});
-    network->addWidget(towersAction,0,1);
+    networkHeading->addWidget(towersAction);
     towersExisting=new QLineEdit(ui->card1);
     towersExisting->setObjectName("towersExisting");
     towersExisting->setAccessibleName("Existing virtual AP profile");
@@ -3976,7 +3926,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto* toolbar = new QFrame(this);
     toolbar->setObjectName("mainToolbar");
     auto* toolbarLayout = new QHBoxLayout(toolbar);
-    toolbarLayout->setContentsMargins(20, 0, 12, 0);
+    toolbarLayout->setContentsMargins(22, 8, 12, 8);
     toolbarLayout->setSpacing(10);
     auto* mark = new QLabel(toolbar);
     mark->setPixmap(QIcon(":/wifi.svg").pixmap(QSize(24, 24)));
@@ -3985,10 +3935,16 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     appName->setObjectName("appName");
     toolbarLayout->addWidget(appName);
     toolbarLayout->addSpacing(16);
-    toolbarLayout->addWidget(modeTabs);
+    auto* vendorSwitch = new QFrame(toolbar);
+    vendorSwitch->setObjectName("vendorSwitch");
+    auto* vendorLayout = new QHBoxLayout(vendorSwitch);
+    vendorLayout->setContentsMargins(2, 2, 2, 2);
+    vendorLayout->addWidget(modeTabs);
+    toolbarLayout->addWidget(vendorSwitch);
     toolbarLayout->addStretch();
     auto *importOrder=new QPushButton("Import order",toolbar);
     importOrder->setObjectName("importOrder");
+    importOrder->setIcon(QIcon(":/import.svg"));
     importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
 #ifdef ACS_ROOM_TESTING
     auto *roomButton=new QPushButton("Room WiFi",toolbar);
@@ -4114,7 +4070,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     apGroupSelectorFrame = new QFrame(this);
     apGroupSelectorFrame->setObjectName("apGroupSelectorFrame");
     QHBoxLayout* apGroupSelectorLayout = new QHBoxLayout(apGroupSelectorFrame);
-    apGroupSelectorLayout->setContentsMargins(0, 2, 0, 0);
+    apGroupSelectorLayout->setContentsMargins(0, 9, 0, 0);
     apGroupSelectorLayout->setSpacing(10);
     auto* groupTitle = new QLabel("AP groups", apGroupSelectorFrame);
     groupTitle->setObjectName("panelTitle");
@@ -4171,8 +4127,9 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     QLabel* ciscoDetailsHeader = new QLabel("Wireless network", ciscoFrame);
     ciscoDetailsHeader->setObjectName("panelTitle");
     auto* ciscoNetworkRow = new QHBoxLayout;
+    ciscoNetworkRow->setSpacing(12);
     ciscoNetworkRow->addWidget(ciscoDetailsHeader);
-    ciscoNetworkRow->addStretch();
+    ciscoNetworkRow->addWidget(sectionRule(), 1);
     ciscoLayout->addLayout(ciscoNetworkRow);
 
     ciscoDetailsFrame = new QFrame(ciscoFrame);
@@ -4190,7 +4147,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         ciscoDetailsLayout->addWidget(field, row * 2 + 1, column);
     };
 
-    addCiscoField(0, 0, "Company", ciscoCompanyName, "Company name");
+    addCiscoField(0, 0, "Company", ciscoCompanyName, {});
     addCiscoField(0, 1, "Removal date", ciscoRemovalDate, "MM/DD/YYYY");
 
     // Removal date stays a free-text QLineEdit so the exact string handed to
@@ -4219,7 +4176,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         ciscoDetailsLayout->addWidget(removalDateRow, 1, 1);
     }
 
-    addCiscoField(1, 0, "SSID", ciscoSsid, "Broadcast SSID");
+    addCiscoField(1, 0, "SSID", ciscoSsid, {});
     addCiscoField(1, 1, "WLAN ID", ciscoWlanId, "1-512");
     addCiscoField(2, 0, "Passphrase", ciscoPassword, "At least 8 characters");
     ciscoPassword->setObjectName("ciscoPassword");
@@ -4238,7 +4195,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ciscoVlan->setInsertPolicy(QComboBox::NoInsert);
     ciscoVlan->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     ciscoVlan->setMinimumContentsLength(10);
-    ciscoVlan->setPlaceholderText("Enter VLAN or select interface");
     ciscoVlanLabel->setBuddy(ciscoVlan);
     ciscoDetailsLayout->addWidget(ciscoVlanLabel, 6, 0);
     ciscoDetailsLayout->addWidget(ciscoVlan, 7, 0);
@@ -4306,7 +4262,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ciscoMaxClients->setValidator(new QIntValidator(1, 5000, this));
     if (ciscoVlan->lineEdit()) {
         ciscoVlan->lineEdit()->setValidator(new QIntValidator(1, 4094, this));
-        ciscoVlan->lineEdit()->setPlaceholderText("Enter VLAN or select interface");
     }
     QStringList interfaceOptions = apData.ciscoInterfaces;
     for (const QString& fallbackInterface : defaultCiscoInterfaceList()) {
@@ -4578,9 +4533,9 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     scroll->setObjectName("workspaceScrollArea");
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    auto* form = new QWidget;
+    auto* form = workspaceForm = new QWidget;
     auto* formLayout = new QVBoxLayout(form);
-    formLayout->setContentsMargins(20, 8, 20, 0);
+    formLayout->setContentsMargins(22, 11, 22, 4);
     formLayout->setSpacing(8);
     for (QWidget* section : QList<QWidget*>{ui->card4, ciscoLoginFrame,
              ui->card1, ciscoFrame, apGroupSelectorFrame, buyoutOptionsFrame}) {
@@ -4595,9 +4550,11 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     paneLayout->addWidget(scroll, 1);
     paneLayout->addWidget(actionPanelFrame);
     workspaceSplitter->addWidget(outputPanel);
-    auto *siteBar=new QWidget;
+    auto *siteBar=new QFrame;
+    siteBar->setObjectName("siteBar");
+    ui->siteTabs->tabBar()->setDrawBase(false);
     auto *siteLayout=new QHBoxLayout(siteBar);
-    siteLayout->setContentsMargins(20,4,20,0);
+    siteLayout->setContentsMargins(10,0,10,0);
     siteLayout->addWidget(ui->siteTabs);
     ui->mainLayout->addWidget(siteBar);
     ui->mainLayout->addWidget(workspaceSplitter, 1);
@@ -4632,7 +4589,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
 
     configurationPane->setMinimumWidth(520);
     outputPanel->setMinimumWidth(320);
-    workspaceSplitter->setSizes({590, 440});
+    workspaceSplitter->setSizes({604, 426});
 
     const QList<QWidget*> tabOrder{modeTabs, btnUpdateApp, ui->siteTabs->tabBar(),
         ui->entry_ip, ui->entry_user, ui->entry_ssh_pass, ciscoControllerIpField,
@@ -4666,8 +4623,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     on_siteTabs_currentChanged(ui->siteTabs->currentIndex());
 
     if (ui->siteTabs) {
-        ui->siteTabs->setMinimumHeight(34);
-        ui->siteTabs->setMaximumHeight(36);
+        ui->siteTabs->setFixedHeight(40);
         ui->siteTabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     }
     if (ui->card4) {
@@ -4834,7 +4790,7 @@ void ACS_Wynn_Builder::setOutputText(const QString& text, OutputKind kind) {
         editor->setProperty("preview", preview);
         editor->style()->unpolish(editor);
         editor->style()->polish(editor);
-        editor->setTabStopDistance(preview ? 116 : 28);
+        editor->setTabStopDistance(preview ? 132 : 28);
     }
     editor->setLineWrapMode(preview || error ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     editor->document()->setProperty("script", script && !error);
@@ -4886,7 +4842,7 @@ void ACS_Wynn_Builder::updateCiscoConnectionUi() {
         ciscoDetailsFrame->setEnabled(true);
     }
     if (ciscoConnectionStatusLabel) {
-        ciscoConnectionStatusLabel->setVisible(isCiscoMode);
+        ciscoConnectionStatusLabel->setVisible(isCiscoMode && hasCiscoSession);
         if (hasCiscoSession && !ciscoSessionMatchesTarget) {
             ciscoConnectionStatusLabel->setText(
                 "Connected to " + ciscoSessionIp +
@@ -4896,8 +4852,6 @@ void ACS_Wynn_Builder::updateCiscoConnectionUi() {
             ciscoConnectionStatusLabel->setText(
                 "Connected to " + ciscoSessionIp +
                 " as " + (ciscoSessionUser.isEmpty() ? QString("<unknown user>") : ciscoSessionUser));
-        } else if (isCiscoMode) {
-            ciscoConnectionStatusLabel->setText("Connect to find a free WLAN ID or deploy.");
         }
     }
 }
@@ -4985,8 +4939,8 @@ static QString previewField(const QString& label, const QString& value) {
 }
 
 static QString previewGroups(const QStringList& groups) {
-    return QString("AP groups (%1)\n\n").arg(groups.size())
-        + (groups.isEmpty() ? QString("No groups selected") : groups.join("\n"));
+    if (groups.isEmpty()) return "AP groups (0)";
+    return QString("AP groups (%1)\n\n").arg(groups.size()) + groups.join("\n");
 }
 
 #ifndef ACS_ROOM_WORKFLOW
@@ -6145,8 +6099,10 @@ void ACS_Wynn_Builder::showApGroupSelectorDialog(const QString& title, QTreeWidg
         empty->setVisible(!any);
     });
 
-    QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttonBox->button(QDialogButtonBox::Ok)->setText("Apply selection");
+    auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto* applySelection = new QPushButton("Apply selection");
+    applySelection->setObjectName("applySelection");
+    buttonBox->addButton(applySelection, QDialogButtonBox::AcceptRole);
     connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
@@ -6421,11 +6377,11 @@ void ACS_Wynn_Builder::showRemovalDatePicker() {
     QCalendarWidget* calendar = new QCalendarWidget(&popup);
     calendar->setMinimumSize(282, 220);
     QTextCharFormat heading;
-    heading.setBackground(QColor("#222a33"));
-    heading.setForeground(QColor("#cbdaea"));
+    heading.setBackground(QColor("#323439"));
+    heading.setForeground(QColor("#e3e2e0"));
     calendar->setHeaderTextFormat(heading);
     QTextCharFormat weekend;
-    weekend.setForeground(QColor("#95caff"));
+    weekend.setForeground(QColor("#f3cd86"));
     calendar->setWeekdayTextFormat(Qt::Saturday, weekend);
     calendar->setWeekdayTextFormat(Qt::Sunday, weekend);
 
@@ -6651,6 +6607,21 @@ void ACS_Wynn_Builder::restoreSessionSettings() {
 
     // One refresh for everything restored above.
     updateLivePreview();
+}
+
+void ACS_Wynn_Builder::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    // Preserve the type scale and fixed action rows on short laptop displays.
+    const bool compact = height() < 620;
+    if (!workspaceForm || compactForm == compact) return;
+    compactForm = compact;
+    workspaceForm->layout()->setContentsMargins(22, compact ? 5 : 11, 22, compact ? 0 : 4);
+    workspaceForm->layout()->setSpacing(compact ? 4 : 8);
+    ui->gridLayoutSSH->setVerticalSpacing(compact ? 3 : 5);
+    ui->gridLayout1->setVerticalSpacing(compact ? 3 : 5);
+    ui->gridLayout1->setContentsMargins(0, compact ? 0 : 4, 0, 0);
+    apGroupSelectorFrame->layout()->setContentsMargins(0, compact ? 4 : 9, 0, 0);
+    workspaceForm->setStyleSheet(compact ? "QLineEdit, QComboBox { padding: 3px 8px; }" : "");
 }
 
 void ACS_Wynn_Builder::closeEvent(QCloseEvent* event) {

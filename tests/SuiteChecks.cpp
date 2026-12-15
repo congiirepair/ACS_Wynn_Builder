@@ -117,6 +117,16 @@ int main(int argc,char** argv) {
     CHECK(roomNumber("LAB-RM0601-RM0301").isEmpty());
     QString error;
     CHECK(roomsIn("601,60601",error).size()==2 && roomsIn("601-750",error).isEmpty());
+    const auto lookup601=roomFilter(" 601 ",error);
+    CHECK(error.isEmpty() && lookup601.matches({"AP-RM0601A","WC","601",true}));
+    CHECK(lookup601.matches({"AP-RM60601","EC","60601",false}));
+    CHECK(lookup601.matches({"AP-RM16012","WC","16012",true}));
+    CHECK(lookup601.matches({"AP-601-NORTH","OTHER",{},false}));
+    CHECK(!lookup601.matches({"AP-RM60602","601","60602",true}));
+    CHECK(roomFilter("60",error).isEmpty() && !error.isEmpty());
+    CHECK(roomFilter("",error).isEmpty() && error.isEmpty());
+    CHECK(!roomFilter("601,602",error).matches({"AP-RM60601","EC","60601",true}));
+    CHECK(!roomFilter("601-603",error).matches({"AP-RM60601","EC","60601",true}));
     auto s=sample();
     CHECK(unchanged(s,parse(inventory(s),fixture(s))));
     CHECK(!parse(inventory(s).section('\n',1),fixture(s)).ready());
@@ -128,6 +138,9 @@ int main(int argc,char** argv) {
         auto name="TEST-RM"+QString::number(n+1000);
         scale.aps[name]={name,sources().key("WC"),roomNumber(name),true};
     }
+    int matching=0;
+    for (const auto &ap:scale.aps) if (lookup601.matches(ap)) ++matching;
+    CHECK(matching==19); // Four fixtures, five x601 rooms and 6010 through 6019.
     CHECK(unchanged(scale,parse(inventory(scale),fixture(scale))));
     CHECK(!Session().canDeploy());
     CHECK(!execute({},s,{},{}).ok);
@@ -413,6 +426,12 @@ int main(int argc,char** argv) {
         room->resize(width,height); app.processEvents(); app.processEvents();
         room->grab().save(name+".png");
     };
+#ifdef ACS_BUNDLED_SATOSHI
+    for (const char* name : {"signInUsername", "readInventory", "roomList", "roomSummary"}) {
+        const auto* widget = room->findChild<QWidget*>(name);
+        CHECK(widget && QFontInfo(widget->font()).family().startsWith("Satoshi"));
+    }
+#endif
     auto *table=w.findChild<QTreeWidget*>("roomList");
     auto *query=w.findChild<QLineEdit*>("roomSearch");
     auto *cust=w.findChild<QLineEdit*>("orderCustomer");
@@ -427,7 +446,10 @@ int main(int argc,char** argv) {
     auto *password=w.findChild<QLineEdit*>("signInPassword");
     CHECK(user && password && user->text().isEmpty() && password->text().isEmpty());
     CHECK(password->echoMode()==QLineEdit::Password && !read->isEnabled() && read->text()=="Sign in");
-    snap("signin",478,362);
+    auto* signInError=room->findChild<QLabel*>("signInError");
+    auto* roomHeader=room->findChild<QWidget*>("roomHeader");
+    CHECK(signInError && roomHeader && !signInError->isVisible() && !roomHeader->isVisible());
+    snap("signin",438,296);
     CHECK(user->width()>=300 && room->focusWidget()==user);
     user->setText("   ");
     password->setText("fixture-only");
@@ -437,22 +459,40 @@ int main(int argc,char** argv) {
     password->returnPressed();
     CHECK(inventoryAttempts==1 && password->text().isEmpty() && !read->isEnabled());
     CHECK(user->text().trimmed()=="operator" && !review->isEnabled() && !table->isVisible());
-    snap("signinError",478,362);
+    CHECK(signInError->isVisible() && !signInError->text().isEmpty());
+    snap("signinError",438,296);
     password->setText("fixture-only");
     read->click(); app.processEvents();
+    CHECK(roomHeader->isVisible() && !signInError->isVisible());
     CHECK(inventoryAttempts==2 && user->text().isEmpty() && password->text().isEmpty() && !user->isVisible());
     CHECK(table->isVisible() && table->topLevelItemCount()==0 && query->text().isEmpty());
     auto find=[&](QString rooms) {query->setText(rooms);query->returnPressed();app.processEvents();};
     query->clear();
     groups->setCurrentIndex(groups->findData(sources().key("WC")));
     CHECK(!(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
+    query->setText("601"); app.processEvents();
+    CHECK(table->topLevelItemCount()==4 && groups->currentIndex()==0 && !review->isEnabled());
+    for (int i=0;i<4;++i) {
+        auto *row=table->topLevelItem(i);
+        CHECK(row->text(0)==(i<2?"601":"60601") && row->checkState(0)!=Qt::Checked);
+    }
+    snap("partialRoom",860,560);
+    groups->setCurrentIndex(groups->findData(sources().key("WC")));
+    CHECK(query->text()=="601" && table->topLevelItemCount()==4);
+    query->setText("602");
+    CHECK(table->topLevelItemCount()==2 && groups->currentIndex()==0 && !review->isEnabled());
+    CHECK(table->topLevelItem(1)->text(0)=="60602");
+    find("99999");
+    CHECK(!table->topLevelItemCount() && !review->isEnabled());
+    find("601,602");
+    CHECK(table->topLevelItemCount()==3 && groups->currentData().toString()==sources().key("WC"));
     find("205"); CHECK(groups->currentIndex()==0 && !review->isEnabled());
     find("60601"); CHECK(table->topLevelItemCount()==2 && !(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
     CHECK(op->count()==2 && op->currentData().toInt()==int(Action::Add));
     snap("digi",860,560);
     find("601-603");
     cust->setText("Summit");
-    CHECK(review->isEnabled());
+    CHECK(review->isEnabled() && table->topLevelItemCount()==4);
     auto apply=[&](bool accept) {
         bool opened=false;
         QTimer::singleShot(0,&w,[&]{
@@ -461,6 +501,8 @@ int main(int argc,char** argv) {
             auto* button=dialog->findChild<QPushButton*>("confirmOrder");
             if (auto *b=dialog->findChild<QCheckBox*>("verifyOrder")) {
                 if (!button || button->isEnabled()) { dialog->reject();return; }
+                auto* box=dialog->findChild<QDialogButtonBox*>();
+                if (!box || !box->button(QDialogButtonBox::Cancel)->isDefault()) { dialog->reject(); return; }
                 b->setChecked(true);
                 dialog->grab().save("confirm.png");
             }
@@ -478,6 +520,16 @@ int main(int argc,char** argv) {
     snap("order"); snap("small",860,560);
     CHECK(apply(false) && groups->findData("ACS_Summit_WC")==-1);
     CHECK(apply(true) && op->currentData().toInt()==int(Action::Move));
+    query->setText("601");
+    CHECK(groups->currentIndex()==0 && !review->isEnabled());
+    groups->setCurrentIndex(groups->findData(sources().key("WC")));
+    cust->setText("Summit");
+    op->setCurrentIndex(op->findData(int(Action::Move)));
+    w.findChild<QPushButton*>("roomSelectAll")->click();
+    for (int i=0;i<4;++i) CHECK((table->topLevelItem(i)->checkState(0)==Qt::Checked)==(i<2));
+    query->setText("601-603");
+    CHECK(!review->isEnabled() && table->topLevelItemCount()==4);
+    for (int i=0;i<4;++i) CHECK(table->topLevelItem(i)->checkState(0)!=Qt::Checked);
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);
     table->topLevelItem(1)->setCheckState(0,Qt::Checked);
     auto *all=w.findChild<QPushButton*>("roomSelectAll");

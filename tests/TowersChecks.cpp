@@ -16,6 +16,12 @@ int main(int argc,char **argv) {
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
     ACS_Wynn_Builder window;
     window.show();
+#ifdef ACS_BUNDLED_SATOSHI
+    for (const char* name : {"entry_essid", "appName", "btn_generate", "text_output"}) {
+        const auto* widget = window.findChild<QWidget*>(name);
+        CHECK(widget && QFontInfo(widget->font()).family().startsWith("Satoshi"));
+    }
+#endif
     auto snap=[&](QString file,int width=1069,int height=656) {
         window.resize(width,height);
         app.processEvents();app.processEvents();

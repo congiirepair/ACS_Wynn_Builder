@@ -360,6 +360,8 @@ private:
 // ====================================================
 // MAIN WINDOW
 // ====================================================
+void loadWorkspaceFonts();
+
 class ACS_Wynn_Builder : public QMainWindow {
     Q_OBJECT
 
@@ -383,6 +385,7 @@ public:
 protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 signals:
@@ -423,6 +426,8 @@ private slots:
 
 private:
     Ui::ACS_Wynn_BuilderClass* ui;
+    QWidget* workspaceForm = nullptr;
+    bool compactForm = false;
     QPoint dragPosition;
     bool ciscoSessionConnected = false;
     QString ciscoSessionIp;
@@ -514,7 +519,7 @@ private:
 
     QPushButton* btnUpdateApp = nullptr;
 #ifdef ACS_ROOM_TESTING
-    const QString CURRENT_VERSION = "2.5.9-testing.4";
+    const QString CURRENT_VERSION = "2.5.9-towers.6";
 #else
     const QString CURRENT_VERSION = "2.5.8";
 #endif

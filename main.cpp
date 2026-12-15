@@ -11,6 +11,7 @@
 int main(int argc, char* argv[])
 {
     QApplication a(argc, argv);
+    loadWorkspaceFonts();
     const QSize targetSplashSize(526, 401);
     const qreal splashDpr = a.primaryScreen() ? a.primaryScreen()->devicePixelRatio() : 1.0;
     const QSize renderedSplashSize(qRound(targetSplashSize.width() * splashDpr),

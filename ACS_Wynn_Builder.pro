@@ -13,6 +13,13 @@ contains(CONFIG, room_testing) {
 SOURCES += StarfieldBackground.cpp OrderImport.cpp OrderOcr.cpp
 HEADERS += PasswordField.h ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui
+HEADERS += WorkspaceOutput.h
+exists($$PWD/fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Regular.otf) {
+    RESOURCES += Satoshi.qrc
+    DEFINES += ACS_BUNDLED_SATOSHI
+} else {
+    warning("Satoshi assets missing. See fonts/README.md before packaging.")
+}
 RESOURCES += resource.qrc ACS_Wynn_Builder.qrc
 contains(CONFIG, offline_qa)|contains(CONFIG, qa_tests) {
     DEFINES += ACS_QA_BUILD

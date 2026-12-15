@@ -76,6 +76,15 @@ QStringList roomsIn(const QString &query, QString &error) {
     return result;
 }
 
+RoomFilter roomFilter(const QString &query, QString &error) {
+    static const QRegularExpression number(R"(^[0-9]{3,5}$)");
+    const auto text=query.trimmed();
+    error.clear();
+    if (text.isEmpty()) return {};
+    if (number.match(text).hasMatch()) return {text,{}};
+    return {{},roomsIn(text,error)};
+}
+
 static const QSet<QString> kinds={"wlan virtual-ap","wlan ssid-profile","wlan ht-ssid-profile",
                                   "aaa authentication dot1x","aaa profile"};
 static const QSet<QString> edges={"aaa-profile","ssid-profile","ht-ssid-profile","authentication-dot1x"};
@@ -332,14 +341,15 @@ Plan plan(const Snapshot &s,const Request &r) {
                 return fail("An AP is offline, duplicated, ambiguous or in the wrong group. Check the selection.");
             seen.insert(name);
         }
-        p.summary=QString("%1 %2 AP(s)").arg(restore?"Restore":"Move").arg(r.selected.size());
-        p.operations<<("From  "+from)<<("To  "+to)<<"Each checked AP reboots and temporarily loses service.";
+        p.summary=QString("%1 %2 %3").arg(restore?"Restore":"Move").arg(r.selected.size())
+            .arg(r.selected.size()==1?"AP":"APs");
+        p.operations<<("From\t"+from)<<("To\t"+to)<<""<<"Each checked AP reboots and temporarily loses service.";
         for (const auto &name:r.selected)
             p.operations<<((office?QString():"Room "+s.aps.value(name).room+"    ")+name+"    Online");
         auto wlans=base.wlans.values(); wlans.sort();
         p.operations<<" "<<"Original WLANs retained"<<wlans;
         auto additions=extra.values(); additions.sort();
-        p.operations<<(restore?"Customer WLANs left behind":"Customer WLANs added")<<additions;
+        p.operations<<""<<(restore?"Customer WLANs left behind":"Customer WLANs added")<<additions;
         break;
     }
     case Action::Remove:

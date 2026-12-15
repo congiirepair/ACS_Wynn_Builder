@@ -1,4 +1,4 @@
-# Wynn Towers Room WiFi • 2.5.9-testing.4
+# Wynn Towers Room WiFi • 2.5.9-towers.6
 
 ## Read inventory
 
@@ -6,7 +6,7 @@ Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and
 
 ## Create a group and WLAN
 
-1. Search for room numbers, including the full Encore prefix, or choose **ACS Office**. Check the AP names and source group. Work with one source group at a time.
+1. Type 3–5 digits to match any part of a room number or AP name. For example, `601` finds both Wynn `601` and Encore `60601`. Lists (`601,602`) and ranges (`601-603`) match exact room numbers. When results span groups, choose one AP group before continuing. **ACS Office** opens the office group directly.
 2. Choose **Create group + customer WLAN**. Enter **Customer Name**, SSID, VLAN, security and role. Verify the proposed group name and the WLAN list.
 3. Review the combined change. One deployment creates the new customer profiles and group and links the original WLANs and supported named profiles to that group. Original WLANs remain linked to the source group. These links share the original profiles. The customer WLAN goes only to the new group. No APs move during this operation.
 4. To use an existing unassigned WLAN in a hotel order, choose **Create group only**, then **Link unassigned WLAN**. Confirm ACS ownership before linking.
@@ -35,4 +35,4 @@ If a check fails, stop and read the controller again. Earlier changes may have a
 
 ## Build and test
 
-Build the root qmake project with `CONFIG+=room_testing` for the standalone testing application. Add `CONFIG+=release_checks CONFIG+=room_checks` for SuiteChecks, or only `CONFIG+=release_checks` for TowersChecks. Run checks with the Qt offscreen platform using synthetic data. The default project build omits the room suite.
+Build the root qmake project with `CONFIG+=room_testing` for the standalone Room WiFi application. Add `CONFIG+=release_checks CONFIG+=room_checks` for SuiteChecks, or only `CONFIG+=release_checks` for TowersChecks. Run checks with the Qt offscreen platform using synthetic data. The default project build omits the room suite.

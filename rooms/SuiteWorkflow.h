@@ -48,6 +48,18 @@ const QMap<QString,QString>& sources();
 const QStringList& roles();
 QString roomNumber(QString name);
 QStringList roomsIn(const QString &query, QString &error);
+
+// A single number is a lookup. Explicit lists and ranges are exact room sets.
+struct RoomFilter {
+    QString digits;
+    QStringList exact;
+    bool isEmpty() const { return digits.isEmpty() && exact.isEmpty(); }
+    bool matches(const AP &ap) const {
+        return digits.isEmpty() ? exact.contains(ap.room)
+                                : ap.room.contains(digits) || ap.name.contains(digits);
+    }
+};
+RoomFilter roomFilter(const QString &query, QString &error);
 bool eligible(const AP &ap,const QString &source);
 bool digi(const QString &group);
 QString original(const QString &group);
