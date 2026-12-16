@@ -4,7 +4,7 @@
     "use strict";
     const state = (page, more = {}) => ({page, ...more});
     const issues = new Set();
-    const stop = reason => state("manual", {reason, issues:[...issues]});
+    const stop = reason => state("manual", {reason, issues:[...issues],beforeSubmit:request.command==="submit"});
     if (window !== top || (offline ? location.href !== "about:blank" :
         location.origin !== "https://airwave.coxhn.net")) return stop("site");
     const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -30,7 +30,11 @@
     const words = document.body.innerText;
     const command = request.command;
     const watching = command === "watch" || command === "refresh" || command === "export";
-    const pdf = single(links.filter(el => /^PDF export$/i.test(name(el))));
+    // Some report skins link both the PDF icon and its adjacent text.
+    // Only collapse duplicates when they identify the same destination.
+    const exports = links.filter(el => /^PDF export$/i.test(name(el)));
+    const pdf = single(exports) || (exports.length && exports[0].href &&
+        exports.every(el=>el.href===exports[0].href && !el.onclick) ? exports[0] : null);
     const normalize = s => (s || "").replace(/\s+/g," ").trim();
     const dates = s => Array.from(s.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})[,\s]+(\d{1,2}):(\d\d)(?::\d\d)?\s*(AM|PM)?\s*\(?(PST|PDT)?/gi),
         ([,m,d,y,h,min,period,zone]) => {
@@ -48,7 +52,27 @@
         const match=normalize(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}) (?:0{1,2}:00|12:00 ?AM)$/i);
         return !!match && match[1].padStart(2,"0")+"/"+match[2].padStart(2,"0")+"/"+match[3]+" 00:00"===expected;
     };
-    if (pdf && /Generated on/i.test(words)) {
+    // ExecuteScript does not await a fetch promise. Keep the bytes inside
+    // this document, and let Qt approve the exact object URL before saving.
+    const transfer = Symbol.for("acs.airwave.pdf");
+    if (command==="pdfStatus" || command==="saveExport") {
+        const job=window[transfer];
+        if (!job || job.failed) return stop(job?.failed || "pdfLost");
+        if (!job.url) return state("fetching");
+        if (command==="pdfStatus") return state("pdfReady",{url:job.url});
+        if (job.url!==request.blob || job.sent) return stop("pdfLost");
+        job.sent=true;
+        const a=document.createElement("a");
+        a.href=job.url;
+        a.download="AirWave.pdf";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        return state("exporting");
+    }
+    if (watching && request.completed && /Generated\s+on\s*:?\s*\d{1,2}\//i.test(words) && !pdf)
+        return stop("pdfLink");
+    if (pdf && /Generated\s+on/i.test(words)) {
         if (!watching) return state("detail");
         const parts = normalize(words).split(/Generated on\s*:?\s*(?=\d{1,2}\/\d{1,2}\/\d{4})/i);
         const title = normalize(request.title);
@@ -59,11 +83,32 @@
         const completed = parts.length===2 && dates(parts[1])[0];
         const sameRun = request.completed ? completed && completed.wall===request.completed.wall &&
             (!request.completed.utc || !completed.utc || completed.utc===request.completed.utc) : recent(completed);
-        if (!title || !titled || !sameRun || !interval(dates(parts[0]).slice(-2))) return stop("different");
+        if (request.browsed && location.href!==request.href) return stop("detailLink");
+        if (!title || !titled) return stop("detailTitle");
+        if (!sameRun) return stop("detailTime");
+        if ((!request.browsed || (request.start && request.end)) &&
+            !interval(dates(parts[0]).slice(-2))) return stop("detailDates");
         if (command!=="export") return state("matched");
-        // Ask WebView2 to download the official PDF even for an inline link.
+        // Retrieve a normal same-site export link once with the current
+        // session. Inline and attachment responses follow the same path.
         if (pdf.matches("a[href]") && !offline && !pdf.href.startsWith("javascript:")) {
-            if (new URL(pdf.href).origin!==location.origin) return stop("different");
+            const url=new URL(pdf.href);
+            if (url.origin!==location.origin || url.username || url.password) return stop("site");
+            if (!pdf.onclick && url.pathname+url.search!==location.pathname+location.search) {
+                if (window[transfer]) return stop("pdfLost");
+                const job=window[transfer]={};
+                fetch(url.href,{method:"GET",mode:"same-origin",credentials:"same-origin",cache:"no-store"})
+                    .then(async response=>{
+                        if (response.status===401 || response.status===403) return job.failed="session";
+                        if (!response.ok) return job.failed="pdfHttp";
+                        if (new URL(response.url).origin!==location.origin) return job.failed="site";
+                        const data=await response.blob();
+                        if (await data.slice(0,5).text()!=="%PDF-" ||
+                            !(await data.slice(-2048).text()).includes("%%EOF")) return job.failed="pdfInvalid";
+                        job.url=URL.createObjectURL(data.slice(0,data.size,"application/pdf"));
+                    }).catch(()=>{ job.failed="pdfFetch"; });
+                return state("fetching");
+            }
             pdf.removeAttribute("target");
             pdf.download="AirWave.pdf";
         }
@@ -76,9 +121,83 @@
     const generated = (onList || /Generated reports\b/i.test(words)) && /Generat(?:ion|ed)\s+Time/i.test(words);
     const definitionsPage = /Report definitions\s*:/i.test(words) && /New Report Definition/i.test(words);
     const form = button("Add and Run") && /Report Definition/i.test(words);
+    const reportId = row => {
+        const box = single(all("input[type=checkbox][value]",row));
+        const id = row.getAttribute("data-report-id") || box?.getAttribute("data-report-id") ||
+            box?.getAttribute("value");
+        return id && /^(?:[1-9]\d{0,18}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(id) ? id : "";
+    };
+    function reportTable(required) {
+        const heading = c => normalize(text(c).toLowerCase().replace(/[▼▲▴▾↑↓↕]/g," "))
+            .replace(/^generated time$/,"generation time").replace(/^title search$/,"title");
+        const candidates=[];
+        for (const row of all("tr")) {
+            if (row.cells.length<required.length || !shown(row)) continue;
+            const cols=Array.from(row.cells,heading);
+            if (required.every(k=>cols.includes(k) && cols.indexOf(k)===cols.lastIndexOf(k)))
+                candidates.push({row,cols});
+        }
+        const header=single(candidates);
+        if (!header) return null;
+        return {cell:(row,key)=>row.cells[header.cols.indexOf(key)],
+            rows:Array.from(header.row.closest("table").rows).filter(r=>r!==header.row && shown(r))};
+    }
+    // Browse only the Generated page in this signed-in session. Keep navigation
+    // bound to AirWave's own pager and the exact title links, never guessed IDs.
+    if (command==="catalog" || command==="nextPage") {
+        if (!onList && !offline) return stop("list");
+        const info=normalize(words);
+        const range=info.match(/([\d,]+)\s*[-–]\s*([\d,]+)\s+of\s+([\d,]+)\s+Reports\b/i);
+        const pages=info.match(/\bPage\s+(\d+)\s+of\s+(\d+)/i);
+        const total=range ? Number(range[3].replace(/,/g,"")) : 0;
+        const current=pages ? Number(pages[1]) : 0;
+        const table=reportTable(["generation time","title"]);
+        if (!table) return /\b0 Reports\b|No (?:generated )?reports (?:found|available)/i.test(info)
+            ? state("catalog",{rows:[],total:0}) : stop("columns");
+        const entries=[];
+        for (const row of table.rows) {
+            const read=key=>text(table.cell(row,key));
+            const title=read("title"), time=read("generation time");
+            if (!title || !time) continue;
+            const pending=/^(pending|running|queued|processing)/i.test(time);
+            const completed=dates(time)[0];
+            const links=all("a[href]",table.cell(row,"title")).filter(a=>
+                shown(a) && text(a)===title && a.getAttribute("aria-disabled")!=="true");
+            const link=single(links);
+            const url=link && new URL(link.href,location.href);
+            const usable=url && !pending && completed && url.origin===location.origin &&
+                !url.username && !url.password && url.pathname!==location.pathname;
+            const from=read("report start"), to=read("report end");
+            entries.push({title,time,id:reportId(row),subject:read("subject"),owner:read("user"),type:read("type"),
+                from,to,start:dates(from)[0]?.wall,end:dates(to)[0]?.wall,completed,pending,
+                href:usable ? url.href : ""});
+        }
+        if (!entries.length && (total || !/\b0 Reports\b|No (?:generated )?reports/i.test(info))) return state("loading");
+        const more=pages ? current<Number(pages[2]) : range && Number(range[2].replace(/,/g,""))<total;
+        if (command==="nextPage") {
+            if (!more) return stop("pager");
+            const pager=all('a,button,input[type=button],[role=button],span[onclick],img[onclick]').filter(el=>{
+                if (!shown(el) || el.matches(":disabled") || el.getAttribute("aria-disabled")==="true" ||
+                    table.rows.includes(el.closest("tr"))) return false;
+                const label=normalize(name(el) || el.getAttribute("alt") || el.querySelector("img")?.alt);
+                if (!/^(?:>|›|→|next(?: page)?)$/i.test(label) && !el.matches('[rel="next"]')) return false;
+                if (el.href && !el.href.startsWith("javascript:")) {
+                    const url=new URL(el.href,location.href);
+                    if (url.origin!==location.origin || url.pathname!=="/reports_list") return false;
+                } else if (!/Page\s+\d+\s+of|of\s+[\d,]+\s+Reports/i.test(normalize(el.parentElement?.parentElement?.innerText))) return false;
+                return !el.matches("button:not([type=button])") || !el.form;
+            });
+            const next=pager[0];
+            if (!next) return stop("pager");
+            next.click();
+            return state("turning");
+        }
+        return state("catalog",{rows:entries,total,current,more:!!more});
+    }
     // Correlate a pending row by its server ID when available. Otherwise
     // require a fresh timestamp, unless the operator asked for an existing run.
     if (watching) {
+        if (request.browsed) return stop("pdfLink");
         if (!request.title || !request.start || !request.end || !request.since || !request.ssids?.length)
             return stop("different");
         let progress="searching", pendingId=request.pendingId;
@@ -86,27 +205,11 @@
             // AMP lets users reorder columns. Ignore sort indicators, and
             // require one unambiguous visible table with every matching key.
             const keys=["generation time","title","type","subject","user","report start","report end"];
-            const heading = c => normalize(text(c).toLowerCase().replace(/[▼▲▴▾↑↓↕]/g," "))
-                .replace(/^generated time$/,"generation time").replace(/^title search$/,"title");
-            const candidates=[];
-            for (const row of all("tr")) {
-                if (row.cells.length<keys.length || !shown(row)) continue;
-                const cols=Array.from(row.cells,heading);
-                if (keys.every(k=>cols.includes(k) && cols.indexOf(k)===cols.lastIndexOf(k)))
-                    candidates.push({row,cols});
-            }
-            const header=single(candidates);
-            if (!header) return stop("list");
-            const cell=(row,key)=>row.cells[header.cols.indexOf(key)];
+            const header=reportTable(keys);
+            if (!header) return stop("columns");
+            const {cell,rows:tableRows}=header;
             const operator = normalize(words).match(/\bLog\s*out\s+(\S+)/i)?.[1];
-            if (!operator) return stop("list");
-            const tableRows = Array.from(header.row.closest("table").rows);
-            const reportId = row => {
-                const box = single(all("input[type=checkbox][value]",row));
-                const id = row.getAttribute("data-report-id") || box?.getAttribute("data-report-id") ||
-                    box?.getAttribute("value");
-                return id && /^(?:[1-9]\d{0,18}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(id) ? id : "";
-            };
+            if (!operator) return stop("operator");
             const rows = tableRows.filter(row => {
                 if (!shown(row) || text(cell(row,"title"))!==normalize(request.title) ||
                     !/^custom$/i.test(text(cell(row,"type")))) return false;
@@ -148,7 +251,8 @@
                     // Return the exact generation minute to Qt before clicking.
                     // Navigation may invalidate the script completion callback.
                     if (!request.completed) return state("ready",{completed:stamp,pendingId});
-                    if (request.completed.order!==stamp.order || link.dataset.acsOpened) return stop("different");
+                    if (request.completed.order!==stamp.order) return stop("different");
+                    if (link.dataset.acsOpened) return stop("detailLink");
                     link.dataset.acsOpened="true";
                     link.removeAttribute("target");
                     link.click();

@@ -166,21 +166,25 @@ try {
     verify(run("inspect",{title:"Other"}).page==="generated");
     verify(run("watch",{title:"Example"}).reason==="different");
     root.innerHTML='<h3>Generated on Tuesday</h3><a>PDF export</a><button>Print report</button>';
-    verify(run("export",{title:"Other report"}).reason==="different");
+    verify(run("export",{title:"Other report"}).reason==="detailTitle");
     const tracked={title:"Group A",ssids:["Group A"],since:Date.UTC(2020,0,1),
         start:"12/15/2020 00:00",end:"12/16/2020 00:00"};
     const stamp="12/16/2020 8:05 AM PST";
     const from="12/15/2020 12:00 AM PST", to="12/16/2020 12:00 AM PST";
     root.innerHTML='<h2>Group AA for SSID Group AA</h2>'+from+' to '+to+
         '<br>Generated on '+stamp+'<a>PDF export</a>';
-    verify(run("export",tracked).reason==="different");
+    verify(run("export",tracked).reason==="detailTitle");
     root.querySelector("h2").textContent="Group A for SSID Group A";
     verify(run("watch",tracked).page==="matched");
     const completed={wall:"12/16/2020 08:05",utc:Date.UTC(2020,11,16,16,5)};
     verify(run("watch",{...tracked,completed,since:Date.UTC(2021,0,1)}).page==="matched");
-    verify(run("export",{...tracked,completed:{...completed,wall:"12/16/2020 08:06"}}).reason==="different");
-    verify(run("watch",{...tracked,since:Date.UTC(2021,0,1)}).reason==="different");
-    verify(run("watch",{...tracked,end:tracked.start}).reason==="different");
+    verify(run("export",{...tracked,completed:{...completed,wall:"12/16/2020 08:06"}}).reason==="detailTime");
+    verify(run("watch",{...tracked,since:Date.UTC(2021,0,1)}).reason==="detailTime");
+    verify(run("watch",{...tracked,end:tracked.start}).reason==="detailDates");
+    root.querySelector("a").remove();
+    verify(run("watch",{...tracked,completed}).reason==="pdfLink");
+    root.insertAdjacentHTML("beforeend",'<a href="#first">PDF export</a><a href="#second">PDF export</a>');
+    verify(run("watch",{...tracked,completed}).reason==="pdfLink");
     const row='<tr><td>Group A</td><td>'+stamp+'</td><td>SSID Group A</td>'+
         '<td>Custom</td><td>operator</td><td>'+to+'</td><td>'+from+'</td></tr>';
     root.innerHTML='<div>Log out operator</div><h3>Generated reports:</h3><table><tr><th>Title ▲</th>'+

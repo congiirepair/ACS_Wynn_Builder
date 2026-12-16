@@ -11,7 +11,7 @@ contains(CONFIG, airwave) {
     LIBS += "$$WEBVIEW2/x64/WebView2LoaderStatic.lib" ole32.lib user32.lib shlwapi.lib version.lib
     DEFINES += ACS_AIRWAVE
     SOURCES += AirWaveReports.cpp
-    HEADERS += AirWaveReports.h
+    HEADERS += AirWaveReports.h AirWaveCatalog.h
     RESOURCES += AirWave.qrc
     contains(CONFIG, release_checks)|contains(CONFIG, qa_tests): RESOURCES += tests/AirWaveFixture.qrc
 }

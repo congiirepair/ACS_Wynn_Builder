@@ -5,14 +5,19 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 ## Technician workflow
 
 1. Connect to the company VPN and choose **Aruba → Stations Casinos → AirWave Reports**. Use your AirWave credentials in the app's sign-in form.
-2. The app selects **Report Restrictions → SSID → Use selected SSIDs**. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
-3. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
-4. Click **Generate Report** once. The app rechecks **Client Count**, **Usage by SSID**, the SSID filter, selected networks and dates. It checks that scheduling, email and automatic export are off before using AirWave's **Add and Run**, which saves a report definition on the server.
-5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. Closing the window does not cancel an already submitted report.
+2. **Generated reports** opens first. Search across the pages available to your account. For an existing run, select its row and choose **Open PDF**, then **Save PDF**. Use **Refresh** to check pending runs. To create a report, choose **New report**.
+3. The app selects **Report Restrictions → SSID → Use selected SSIDs**. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
+4. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
+5. Click **Generate Report** once. The app rechecks **Client Count**, **Usage by SSID**, the SSID filter, selected networks and dates. It checks that scheduling, email and automatic export are off before using AirWave's **Add and Run**, which saves a report definition on the server.
+6. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. Closing the window does not cancel an already submitted report.
 
 ## Open a finished report
 
-If AirWave already has a completed report, select the same SSIDs and midnight dates and click **Open existing**. This searches the Generated list for the newest matching Custom report under your signed-in account. It skips Add and Run entirely. It needs the same report title, subject and dates, and stops if two latest matches have the same generation time. Only results on the loaded page are considered.
+**Generated reports** shows separate runs with the same name. Compare generation time, user, subject, date range and report ID when available. Combine search terms to narrow the list. The app follows the selected row’s link and checks the detail page against its title, generation time and available date range before export. The preview and suggested filename include the generation time and available ID. Choosing **Generated reports** again keeps the search and refreshes the list.
+
+Pending rows and rows without a usable Stations link or generation time cannot be opened. A partial list warning means the app could not read all pages. Use **Refresh** to reload them. If the lookup or export fails, **Check again** retries without submitting a new definition. Codes beginning with R identify lookup problems and P identifies PDF export or download problems.
+
+The **New report** form also offers **Open existing**. Select the same SSIDs and midnight dates to search the loaded page for the newest matching Custom report under your signed-in account. This skips Add and Run. It needs the same report title, subject and dates, and stops if two latest matches have the same generation time. Use **Generated reports** to choose between them.
 
 For a new run, the app remembers a unique report ID from a matching Pending row when available. The same row can become clickable even when the laptop and AirWave clocks disagree. Without a reliable ID the app still checks freshness. The detail page must match the title, date range and generation minute of the selected row before PDF export.
 
@@ -46,7 +51,7 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-Run all five browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
+Run all seven browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
 
 | Arguments to TowersChecks | Coverage |
 | --- | --- |
@@ -55,5 +60,7 @@ Run all five browser checks. Each uses synthetic credentials and WebView2 respon
 | `--airwave-smoke --paged-report` | Separate pages, combined SSIDs, form POST, redirect, stale Pending page, two-hour clock lead, competing report and PDF attachment |
 | `--airwave-smoke --paged-report --single-report` | Same separate pages with a single SSID, reformatted midnight, two-hour clock lag and alternate generation heading |
 | `--airwave-smoke --paged-report --single-report --existing-report` | An older matching report opens as a PDF with zero Add and Run submissions |
+| `--airwave-smoke --paged-report --single-report --recover-report` | Reject HTML, then retrieve a complete inline PDF with Check again and a single submission |
+| `--airwave-smoke --paged-report --single-report --catalog-report` | Refresh two pages, skip pending and off-site links, distinguish duplicate runs by ID, preview a teammate’s report and return to filtered results with zero submissions |
 
-The paged checks use the reserved `stations.invalid` host in the checks build only. They reject a duplicate submission, a second export, a stale result and another user's result. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
+The paged checks use the reserved `stations.invalid` host in the checks build only. Automatic matching excludes stale results and other users’ reports. Manual selection can open any verified report visible to the signed-in account. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

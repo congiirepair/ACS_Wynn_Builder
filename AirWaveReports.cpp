@@ -1,4 +1,5 @@
 #include "AirWaveReports.h"
+#include "AirWaveCatalog.h"
 #include "PasswordField.h"
 #include <QCryptographicHash>
 #include <QDialog>
@@ -224,7 +225,11 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
 class ReportWindow final : public QDialog {
     QWidget *host;
     QLabel *status;
-    QPushButton *retry, *proceed, *prepare, *save;
+    QPushButton *retry, *proceed, *prepare, *save, *recheck, *generated;
+    ReportCatalog *catalog;
+    bool newReport=false;
+    QSet<QByteArray> catalogPages;
+    int pageRequest=0;
     QWidget *login, *progress;
     QLabel *phase;
     QLineEdit *username, *password;
@@ -243,14 +248,17 @@ class ReportWindow final : public QDialog {
     bool initialized = false;
     int generation = 0;
     int reportRun = 0;
+    int readRetries = 0;
+    QString reportPhase;
     int steps = 0;
-    enum class Mode { SignIn, SigningIn, Prepare, Fill, Track, Preview, Idle };
+    enum class Mode { SignIn, SigningIn, Catalog, Prepare, Fill, Track, Preview, Idle };
     Mode mode = Mode::SignIn;
     QElapsedTimer elapsed;
     QString previous, reportTitle;
     QJsonObject draft, tracking;
 
     void hidePages() {
+        catalog->hide();
         if (controller) controller->put_IsVisible(FALSE);
         host->hide();
         progress->hide();
@@ -276,6 +284,66 @@ class ReportWindow final : public QDialog {
         busy("Loading report options…");
         run("prepare");
     }
+    bool navigateList() {
+        auto list=stationsHome().resolved(QUrl("/reports_list"));
+#ifdef ACS_FORM_CHECKS
+        if (!AirWavePages::enabled()) return false;
+        list=QUrl("https://stations.invalid/reports_list");
+#elif defined(ACS_QA_BUILD)
+        return false;
+#endif
+        list.setQuery("_="+QString::number(QDateTime::currentMSecsSinceEpoch()));
+        return SUCCEEDED(browser->Navigate(list.toString().toStdWString().c_str()));
+    }
+    void finishCatalog(bool complete) {
+        mode=Mode::Idle;
+        ++generation;
+        prepare->show();
+        const bool all=catalog->finish();
+        status->setText(complete && all ? "" : "Some reports couldn’t load. Refresh to try again.");
+    }
+    void startPageTimeout() {
+        QTimer::singleShot(45000,this,[this,id=++pageRequest] {
+            if (mode==Mode::Catalog && id==pageRequest) finishCatalog(false);
+        });
+    }
+    void browseReports() {
+        resetActions();
+        hidePages();
+        newReport=false;
+        tracking={};
+        draft={};
+        exporting=false;
+        mode=Mode::Catalog;
+        catalogPages.clear();
+        catalog->clearRows();
+        catalog->show();
+        readRetries=0;
+        status->setText("Loading generated reports…");
+        startPageTimeout();
+        if (!navigateList()) finishCatalog(false);
+    }
+    void readPage(const QJsonObject &result) {
+        const auto page=result["page"].toString();
+        if (page=="turning") return later("catalog",350);
+        if (page=="catalog") {
+            const auto rows=result["rows"].toArray();
+            const auto hash=QCryptographicHash::hash(QJsonDocument(rows).toJson(QJsonDocument::Compact),
+                QCryptographicHash::Sha256);
+            const int current=result["current"].toInt();
+            if ((!current || current==catalogPages.size()+1) && !catalogPages.contains(hash)) {
+                readRetries=0;
+                catalogPages.insert(hash);
+                catalog->append(rows,result["total"].toInt());
+                if (!result["more"].toBool()) return finishCatalog(true);
+                if (catalogPages.size()>=500) return finishCatalog(false);
+                startPageTimeout();
+                return later("nextPage",200);
+            }
+        }
+        if (result["reason"].toString()=="pager" || ++readRetries>12) return finishCatalog(false);
+        later("catalog",500);
+    }
     void later(const QString &command,int ms) {
         const int current=generation;
         QTimer::singleShot(ms,this,[this,current,command]{
@@ -283,28 +351,42 @@ class ReportWindow final : public QDialog {
         });
     }
 
-    void trackReport() {
-        reportTitle=draft["title"].toString();
-        tracking=draft;
-        tracking["since"]=QDateTime::currentMSecsSinceEpoch()/60000*60000;
+    void trackReport(bool checkAgain=false) {
+        if (!checkAgain) {
+            reportTitle=draft["title"].toString();
+            tracking=draft;
+            tracking["since"]=QDateTime::currentMSecsSinceEpoch()/60000*60000;
+        }
+        resetActions();
+        readRetries=0;
+        reportPhase="searching";
+        tracking.remove("blob");
         mode=Mode::Track;
         exporting=false;
         elapsed.start();
         QTimer::singleShot(300000,this,[this,id=++reportRun] {
             if (mode==Mode::Track && id==reportRun) manual("timeout");
         });
-        if (tracking["existing"].toBool()) {
+        if (tracking["browsed"].toBool()) {
+            const QUrl link(tracking["href"].toString(),QUrl::StrictMode);
+            bool valid=allowed(link);
+#ifdef ACS_FORM_CHECKS
+            valid=AirWavePages::accepts(link);
+#elif defined(ACS_QA_BUILD)
+            valid=false;
+#endif
+            if (!valid || link.path()=="/reports_list" || link.path()=="/LOGIN") return manual("site");
+            draft={};
+            reportPhase="detailLink";
+            busy("Opening report…");
+            if (FAILED(browser->Navigate(link.toString(QUrl::FullyEncoded).toStdWString().c_str())))
+                manual("detailLink");
+            return;
+        }
+        if (checkAgain || tracking["existing"].toBool()) {
             draft={};
             busy("Finding existing report…");
-            auto list=stationsHome().resolved(QUrl("/reports_list"));
-#ifdef ACS_FORM_CHECKS
-            if (!AirWavePages::enabled()) return manual("list");
-            list=QUrl("https://stations.invalid/reports_list");
-#elif defined(ACS_QA_BUILD)
-            return manual("list");
-#endif
-            list.setQuery("_="+QString::number(QDateTime::currentMSecsSinceEpoch()));
-            if (FAILED(browser->Navigate(list.toString().toStdWString().c_str()))) manual("list");
+            if (!navigateList()) manual("list");
             return;
         }
         busy("Submitting report…");
@@ -314,6 +396,8 @@ class ReportWindow final : public QDialog {
 
     void resetActions() {
         ++generation;
+        generated->hide();
+        recheck->hide();
         proceed->hide();
         pinMatched=false;
         prepare->hide();
@@ -321,6 +405,7 @@ class ReportWindow final : public QDialog {
     }
     void manual(const QString &reason,const QJsonArray &issues={}) {
         const bool pending=mode==Mode::Track;
+        const bool preparing=mode==Mode::Prepare || mode==Mode::Fill;
         mode=Mode::Idle;
         resetActions();
         draft={};
@@ -364,12 +449,37 @@ class ReportWindow final : public QDialog {
             {"landing","AirWave didn’t open the Reports menu after sign-in."}
         };
         if (pending) {
-            if (tracking["existing"].toBool())
-                status->setText("Couldn’t verify a matching existing report. No report was submitted.");
-            else
-                status->setText("Couldn’t verify the PDF. Use Open existing with the same SSIDs and dates before submitting again.");
+            static const QMap<QString,QString> reports{
+                {"columns","R1 · AirWave’s Generated list is missing required columns."},
+                {"operator","R2 · Couldn’t verify the signed-in report owner."},
+                {"list","R3 · No matching report found on the loaded page."},
+                {"different","R4 · Choose the exact run in Generated reports."},
+                {"pending","R5 · AirWave still shows this report as pending."},
+                {"link","R6 · The matching report title has no usable link."},
+                {"time","R7 · Couldn’t match the report ID or generation time."},
+                {"detailLink","R8 · The report link didn’t open its details."},
+                {"detailTitle","R9 · The report title didn’t match."},
+                {"detailDates","R10 · The report dates didn’t match."},
+                {"detailTime","R11 · The generation time differed from the report list."},
+                {"session","R12 · AirWave requires sign-in again."},
+                {"unsure","R13 · AirWave stayed on the definition form. Check Generated before running again."},
+                {"pdfLink","P1 · Couldn’t identify one PDF export link."},
+                {"pdfHttp","P2 · AirWave rejected the PDF request."},
+                {"pdfInvalid","P3 · AirWave didn’t return a complete PDF."},
+                {"pdfFetch","P4 · The PDF transfer failed."},
+                {"pdfLost","P5 · The export page changed during download."},
+                {"pdf","P6 · WebView2 couldn’t save the PDF."},
+                {"site","P7 · The export left the allowed site."}
+            };
+            if (download) { download->Cancel(); download.Reset(); }
+            const auto problem=reason=="timeout" ? reportPhase : reason;
+            status->setText(reports.value(problem,"R0 · Couldn’t read the AirWave report page."));
+            recheck->setVisible(problem!="session" && problem!="site" && !tracking.isEmpty());
+            if (problem=="session") retry->show();
+            else generated->show();
             prepare->show();
         } else {
+            if (preparing) generated->show();
             // Keep the selectable summary limited to known checks. No values,
             // site text, SSIDs or credentials are included.
             static const QMap<QString,QString> fields{
@@ -431,6 +541,7 @@ class ReportWindow final : public QDialog {
             const bool failed=mode==Mode::SigningIn;
             if (failed && elapsed.elapsed()<2500) return later("inspect",500);
             mode=Mode::SignIn;
+            catalog->clearRows(true);
             draft={};
             hidePages();
             login->show();
@@ -438,29 +549,54 @@ class ReportWindow final : public QDialog {
             (username->text().isEmpty() ? username : password)->setFocus();
             return;
         }
+        if (mode==Mode::Catalog) return readPage(result);
         if (mode==Mode::Track) {
+            if (page=="manual") {
+                if (result["beforeSubmit"].toBool()) {
+                    mode=Mode::Idle;
+                    return manual(reason,issues);
+                }
+                // A page can finish navigating before its table or export links render.
+                if (!exporting && (reason=="columns" || reason=="operator" || reason=="pdfLink" ||
+                    reason=="detailLink" || reason=="detailTitle" || reason=="detailTime" ||
+                    reason=="detailDates") && ++readRetries<=6) return later("watch",500);
+                return manual(reason);
+            }
+            readRetries=0;
             if (!result["pendingId"].toString().isEmpty()) tracking["pendingId"]=result["pendingId"];
             if (page=="ready" && !tracking.contains("completed") && result["completed"].isObject()) {
                 tracking["completed"]=result["completed"];
+                reportPhase="detailLink";
                 busy("Opening report…");
                 run("watch");
                 return;
             }
             if (page=="matched" && !exporting) {
                 exporting=true;
+                reportPhase="pdfFetch";
                 busy("Requesting PDF…");
                 run("export");
                 return;
             }
-            if (page=="exporting") { busy("Opening PDF…"); return; }
-            if (page=="manual" && reason!="unsure" && reason!="different" && reason!="list" &&
-                reason!="site" && !reason.isEmpty()) {
-                mode=Mode::Idle;
-                return manual(reason,issues);
+            if (exporting && page=="fetching") return later("pdfStatus",300);
+            if (exporting && page=="pdfReady") {
+                const auto blob=result["url"].toString();
+                auto origin=stationsHome();
+#ifdef ACS_FORM_CHECKS
+                if (AirWavePages::enabled()) origin=QUrl("https://stations.invalid/");
+#endif
+                if (!blob.startsWith("blob:"+origin.toString()) || blob.size()>160) return manual("site");
+                tracking["blob"]=blob;
+                reportPhase="pdf";
+                run("saveExport");
+                return;
             }
+            if (page=="exporting") { reportPhase="pdf"; busy("Opening PDF…"); return; }
             if ((page!="waiting" && page!="opening") || elapsed.elapsed()>=300000)
-                return manual("unsure");
+                return manual("timeout");
             const auto progressKey=result["progress"].toString();
+            if (!exporting && !tracking.contains("completed") && !progressKey.isEmpty())
+                reportPhase=progressKey=="searching" || progressKey=="missing" ? "list" : progressKey;
             if (tracking["existing"].toBool() && progressKey=="missing" && elapsed.elapsed()>=10000)
                 return manual("list");
             if (page=="opening") busy("Opening report…");
@@ -483,8 +619,13 @@ class ReportWindow final : public QDialog {
             }
             if (page=="loading" && ++steps<=30) return later("inspect",500);
             if (page=="loading") return manual("landing");
-            if (page=="home" || page=="definitions" || page=="form" || page=="generated")
-                return beginReport();
+            if (page=="home" || page=="definitions" || page=="form" || page=="generated") {
+#ifdef ACS_FORM_CHECKS
+                if (!AirWavePages::enabled()) return beginReport();
+#endif
+                if (newReport) return beginReport();
+                return browseReports();
+            }
         }
         if (mode==Mode::Prepare) {
 #ifdef ACS_FORM_CHECKS
@@ -531,6 +672,7 @@ class ReportWindow final : public QDialog {
                     hidePages();
                     prepare->show();
                     status->setText("Report canceled");
+                    generated->show();
                     return;
                 }
                 if (draft["existing"].toBool()) return trackReport();
@@ -622,7 +764,7 @@ class ReportWindow final : public QDialog {
 #endif
         QFile source(":/airwave/AirWaveForm.js");
         if (!source.open(QIODevice::ReadOnly)) return manual({});
-        QJsonObject input = (command=="watch" || command=="refresh" || command=="export") ? tracking : draft;
+        QJsonObject input = mode==Mode::Track ? tracking : draft;
         input["command"] = command;
         input["previous"] = previous;
         auto script=source.readAll();
@@ -661,7 +803,7 @@ class ReportWindow final : public QDialog {
         QFile file(pdfPath);
         if (!file.open(QIODevice::ReadOnly) || !file.read(5).startsWith("%PDF-") ||
             !file.seek(qMax<qint64>(0,file.size()-2048)) || !file.readAll().contains("%%EOF"))
-            return manual("pdf");
+            return manual("pdfInvalid");
         file.close();
         preview=QUrl::fromLocalFile(pdfPath);
         mode=Mode::Preview;
@@ -676,12 +818,22 @@ class ReportWindow final : public QDialog {
             fit();
             controller->put_IsVisible(TRUE);
         } else hidePages();
-        status->setText(ok ? reportTitle : "Preview unavailable. Save the PDF to open it.");
+        QString caption=reportTitle;
+        if (tracking["browsed"].toBool()) {
+            caption+=" · "+tracking["time"].toString();
+            if (!tracking["id"].toString().isEmpty()) caption+=" · ID "+tracking["id"].toString();
+        }
+        status->setText(ok ? caption : "Preview unavailable. Save the PDF to open it.");
         save->show();
+        generated->show();
         prepare->show();
     }
     void savePdf() {
         QString name=reportTitle;
+        if (tracking["browsed"].toBool()) {
+            name=name.left(120)+" - "+tracking["time"].toString();
+            if (!tracking["id"].toString().isEmpty()) name+=" - "+tracking["id"].toString();
+        }
         name.replace(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"),"_");
         QFileDialog chooser(this,"Save report",QString(),"PDF (*.pdf)");
         chooser.setAcceptMode(QFileDialog::AcceptSave);
@@ -890,8 +1042,10 @@ class ReportWindow final : public QDialog {
                 CoTaskMemFree(raw);
                 bool accept=allowed(uri);
 #ifdef ACS_FORM_CHECKS
-                accept=uri.scheme()=="blob" || AirWavePages::accepts(uri);
+                accept=(!AirWavePages::enabled() && uri.scheme()=="blob") || AirWavePages::accepts(uri);
 #endif
+                if (self->tracking.contains("blob"))
+                    accept=uri==QUrl(self->tracking["blob"].toString(),QUrl::StrictMode);
                 const auto path=self->files.filePath("report-"+QString::number(self->generation)+".pdf");
                 if (!accept || FAILED(args->put_Handled(TRUE)) ||
                     FAILED(args->put_ResultFilePath(QDir::toNativeSeparators(path).toStdWString().c_str())))
@@ -927,6 +1081,7 @@ class ReportWindow final : public QDialog {
                 self->blocked = false;
                 self->navigation = url;
                 self->resetActions();
+                if (self->mode==Mode::Catalog) return S_OK;
                 if (self->mode==Mode::Fill) self->mode=Mode::Idle;
                 self->draft={};
                 self->retry->hide();
@@ -978,6 +1133,7 @@ class ReportWindow final : public QDialog {
                 }
                 if (ok) {
                     self->run(self->mode==Mode::Track ? "watch" :
+                              self->mode==Mode::Catalog ? "catalog" :
                               self->mode==Mode::Prepare ? "prepare" : "inspect");
                 } else {
                     COREWEBVIEW2_WEB_ERROR_STATUS reason = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -1071,7 +1227,7 @@ public:
         setObjectName("stationsReports");
         setWindowTitle("Stations Casinos | AirWave Reports");
         setWindowFlag(Qt::WindowMaximizeButtonHint);
-        resize(QSize(860,740).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
+        resize(QSize(1120,740).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
         auto *root = new QVBoxLayout(this);
         root->setContentsMargins(0,0,0,0);
         root->setSpacing(0);
@@ -1114,14 +1270,39 @@ public:
             confirmed=true;
             openHome();
         });
+        recheck=button("Check again");
+        recheck->setObjectName("airWaveRecheck");
+        recheck->setToolTip("Look up this report again without submitting another definition.");
+        connect(recheck,&QPushButton::clicked,this,[this] {
+            if (mode==Mode::Idle && !blocked && !tracking.isEmpty()) trackReport(true);
+        });
+        generated=button("Generated reports");
+        generated->setObjectName("browseReports");
+        connect(generated,&QPushButton::clicked,this,[this]{ browseReports(); });
         prepare = button("New report");
         prepare->setObjectName("airWavePrepare");
-        connect(prepare,&QPushButton::clicked,this,[this] { openHome(); });
+        connect(prepare,&QPushButton::clicked,this,[this] {
+            if (catalog->isVisible()) return beginReport();
+            newReport=true;
+            openHome();
+        });
         save=button("Save PDF");
         save->setObjectName("airWaveSave");
         connect(save,&QPushButton::clicked,this,[this] { savePdf(); });
         resetActions();
         connect(button("Close"),&QPushButton::clicked,this,&QDialog::reject);
+        catalog=new ReportCatalog(this);
+        catalog->hide();
+        root->addWidget(catalog,1);
+        connect(catalog->refresh,&QPushButton::clicked,this,[this]{browseReports();});
+        connect(catalog->open,&QPushButton::clicked,this,[this]{
+            if (mode!=Mode::Idle || !catalog->isVisible()) return;
+            draft=catalog->selected();
+            if (draft.isEmpty()) return;
+            draft["browsed"]=true;
+            draft["existing"]=true;
+            trackReport();
+        });
         login=new QWidget;
         login->setFixedWidth(340);
         auto *fields=new QVBoxLayout(login);

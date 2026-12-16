@@ -59,6 +59,10 @@ int main(int argc,char **argv) {
 #ifdef ACS_AIRWAVE
     if (smoke) {
         const bool singleReport=app.arguments().contains("--single-report");
+        const bool recover=app.arguments().contains("--recover-report");
+        bool rechecked=false;
+        const bool catalogTest=app.arguments().contains("--catalog-report");
+        bool browsed=false,refreshed=false;
         sites.at(Stations)->click();
         CHECK(reports && reports->isVisible());
         bool retried=false, prepared=false, filled=false, loaded=false;
@@ -80,6 +84,18 @@ int main(int argc,char **argv) {
             }
             auto *prepare=dialog->findChild<QPushButton*>("airWavePrepare");
             auto *status=dialog->findChild<QLabel*>("reportStatus");
+            auto *recheck=dialog->findChild<QPushButton*>("airWaveRecheck");
+            if (recheck && recheck->isVisible()) {
+                if (!recover || rechecked || !status->text().startsWith("P3 ") || save->isVisible() ||
+                    preview->isVisible() || !filled) {
+                    qWarning()<<status->text();
+                    dialog->reject();
+                    return;
+                }
+                rechecked=true;
+                recheck->click();
+                return;
+            }
             auto *signin=dialog->findChild<QPushButton*>("airWaveSignIn");
             if (!denied && status && status->text().contains("HTTP 403") && retry->isVisible()) {
                 denied=true;
@@ -93,6 +109,35 @@ int main(int argc,char **argv) {
                 secret->setText("offline &+=/%é");
                 signin->click();
                 prepared=secret->text().isEmpty();
+                return;
+            }
+            auto *table=dialog->findChild<QTableWidget*>("generatedTable");
+            auto *refresh=dialog->findChild<QPushButton*>("refreshReports");
+            if (catalogTest && browsed && table->isVisible() && refresh->isEnabled()) {
+                loaded=table->rowCount()==4 && table->isRowHidden(1) && !table->isRowHidden(3) &&
+                    !dialog->findChild<QPushButton*>("openGeneratedPdf")->isEnabled() && !save->isVisible();
+                dialog->reject();
+                return;
+            }
+            if (!browsed && table && table->isVisible() && refresh->isEnabled()) {
+                if (table->rowCount()!=4) { qWarning()<<status->text()<<table->rowCount(); dialog->reject(); return; }
+                if (!catalogTest) { browsed=true; prepare->click(); return; }
+                if (!refreshed) { refreshed=true; refresh->click(); return; }
+                auto *open=dialog->findChild<QPushButton*>("openGeneratedPdf");
+                auto *query=dialog->findChild<QLineEdit*>("searchReports");
+                table->selectRow(0);
+                if (open->isEnabled()) { dialog->reject(); return; }
+                table->selectRow(2);
+                if (open->isEnabled()) { dialog->reject(); return; }
+                table->selectRow(1);
+                if (!open->isEnabled()) { dialog->reject(); return; }
+                query->setText("teammate balcony 404");
+                if (open->isEnabled() || !table->isRowHidden(0) || !table->isRowHidden(1) ||
+                    !table->isRowHidden(2) || table->isRowHidden(3)) { dialog->reject(); return; }
+                table->selectRow(3);
+                if (!open->isEnabled()) { dialog->reject(); return; }
+                browsed=filled=true;
+                open->click();
                 return;
             }
             if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection"); picker && !filled) {
@@ -124,7 +169,15 @@ int main(int argc,char **argv) {
                 else fill->click();
                 return;
             }
-            if (status && status->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
+            if (catalogTest && save->isVisible() && preview->isVisible()) {
+                if (!status->text().startsWith("Group A · ") || !status->text().endsWith("ID 404")) {
+                    dialog->reject();
+                    return;
+                }
+                dialog->findChild<QPushButton*>("browseReports")->click();
+                return;
+            }
+            if (!catalogTest && status && status->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
                 save->isVisible() && preview->isVisible() && prepare->isVisible()) {
                 loaded=true;
                 dialog->reject();
@@ -139,8 +192,11 @@ int main(int argc,char **argv) {
             }
         });
         reports->click();
-        CHECK(retried && denied && attempts==2 && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
-        if (app.arguments().contains("--existing-report"))
+        CHECK(retried && denied && attempts==2 && prepared && filled && loaded && rechecked==recover &&
+              !window.findChild<QDialog*>("stationsReports"));
+        if (catalogTest) puts("PASS selected exact duplicate title and timestamp across pages after refresh with zero submissions.");
+        else if (recover) puts("PASS invalid export rejected, Check again retrieved PDF with one report submission.");
+        else if (app.arguments().contains("--existing-report"))
             puts("PASS existing report to PDF with zero submissions.");
         else if (app.arguments().contains("--paged-report"))
             puts(singleReport ? "PASS single SSID, formatted midnight, redirect, pending row and downloaded PDF." :

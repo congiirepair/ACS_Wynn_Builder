@@ -12,14 +12,17 @@ struct AirWavePages {
     }
     bool single=QCoreApplication::arguments().contains("--single-report");
     bool existing=QCoreApplication::arguments().contains("--existing-report");
+    bool recover=QCoreApplication::arguments().contains("--recover-report");
+    bool catalogTest=QCoreApplication::arguments().contains("--catalog-report");
+    bool definitionOpened=false;
     QTimeZone zone{"America/Los_Angeles"};
-    QDate today=QDateTime::currentDateTimeUtc().toTimeZone(zone).date();
+    QDateTime clock=QDateTime::currentDateTimeUtc().toTimeZone(zone);
+    QDate today=clock.date();
     int submissions=0, reads=0, details=0, downloads=0;
 
     void serve(const QString &method,const QUrl &url,int &code,QByteArray &data,QString &headers) {
         const auto path=url.path();
-        const auto now=QDateTime::currentDateTimeUtc().toTimeZone(zone)
-            .addSecs(existing ? -86400 : single ? -7200 : 7200);
+        const auto now=clock.addSecs(existing ? -86400 : single ? -7200 : 7200);
         auto midnight=[&](QDate day) {
             const auto dt=day.startOfDay(zone);
             return day.toString("M/d/yyyy").toUtf8()+" 12:00 AM "+(dt.isDaylightTime()?"PDT":"PST");
@@ -41,6 +44,7 @@ struct AirWavePages {
         } else if (path=="/index.html") {
             data+="Home";
         } else if (path=="/definitions") {
+            definitionOpened=true;
             data+="<a href='/new'>Add</a> New Report Definition<h2>Report definitions:</h2>";
         } else if (path=="/new") {
             QFile file(":/airwave/AirWaveDefinition.html");
@@ -50,6 +54,27 @@ struct AirWavePages {
                 .replace("/*TITLE*/",single?"Group A":"Group A, Second & third")
                 .replace("/*START*/",today.addDays(-1).toString("MM/dd/yyyy").toUtf8())
                 .replace("/*END*/",today.toString("MM/dd/yyyy").toUtf8());
+        } else if (path=="/reports_list" && !definitionOpened && !submissions) {
+            const bool second=url.query()=="page=2";
+            data+=second ? "3-4 of 4 Reports Page 2 of 2" :
+                "1-2 of 4 Reports Page 1 of 2 <a href='/reports_list?page=2'>&gt;</a>";
+            data+="<h3>Generated reports:</h3><table><tr><th></th><th>Generation Time &#9660;</th>"
+                  "<th>Title</th><th>Type</th><th>Subject</th><th>User</th><th>Report Start</th><th>Report End</th></tr>";
+            auto row=[&](QByteArray id,QByteArray time,QByteArray link,QByteArray user) {
+                data+="<tr><td><input type=checkbox value='"+id+"'></td><td>"+time+"</td><td>"+link+
+                    "</td><td>Custom</td><td>Balcony</td><td>"+user+"</td><td>"+start+"</td><td>"+end+"</td></tr>";
+            };
+            if (!second) {
+                row("401","Pending",title,"operator");
+                row("402",stamp,"<a href='/wrong'>"+title+"</a>","teammate");
+            } else {
+                row("403",stamp,"<a href='https://other.invalid/report'>"+title+"</a>","other");
+                row("404",stamp,"<a href='/catalog-detail'>"+title+"</a>","teammate");
+            }
+            data+="</table>";
+        } else if (path=="/catalog-detail" && catalogTest && !submissions && !definitionOpened && ++details==1) {
+            data+="<h2>"+title+" for Balcony</h2>"+start+" to "+end+
+                "<br>Generated on "+stamp+"<br><a href='/pdf'>PDF export</a>";
         } else if (path=="/reports_list" && submissions==(existing?0:1)) {
             ++reads;
             data+="<h3>Generated reports:</h3><table><tr><th></th><th>Generation Time &#9660;</th>"
@@ -67,11 +92,19 @@ struct AirWavePages {
             else row("404",stamp,"<a href='/detail' target='_blank'>"+title+"</a>","operator");
             data+="</table>";
             if (single) data.replace("Generation Time &#9660;","Generated Time");
-        } else if (path=="/detail" && reads>=(existing?1:3) && ++details==1) {
+        } else if (path=="/detail" && reads>=(existing?1:3) && ++details<=(recover?2:1)) {
             data+="<h2>"+title+" for "+subject+"</h2>"+start+" to "+end+
                 "<br>Generated on "+stamp+"<br><a href='/pdf' target='_blank'>PDF export</a>";
-        } else if (path=="/pdf" && details==1 && submissions==(existing?0:1) && ++downloads==1) {
-            headers="Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf";
+            if (single) data+="<a href='/pdf' title='PDF export'><span></span></a>";
+        } else if (path=="/pdf" && details==downloads+1 && submissions==((existing||catalogTest)?0:1) &&
+                   ++downloads<=(recover?2:1)) {
+            if (recover && downloads==1) {
+                data="<html>Export unavailable</html>";
+                qInfo("Fixture rejected HTML instead of PDF");
+                return;
+            }
+            headers=single ? "Content-Type: application/pdf\r\nContent-Disposition: inline" :
+                "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf";
             data.clear();
             QBuffer buffer(&data);
             buffer.open(QIODevice::WriteOnly);
