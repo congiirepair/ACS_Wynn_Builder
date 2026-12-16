@@ -31,7 +31,7 @@ using Microsoft::WRL::ComPtr;
 // SHA-256 of the exact DER leaf supplied for Stations. This does not confer
 // trust on its public key, issuer, or any other certificates it signs.
 constexpr char stationsFingerprint[] =
-    "5264cd89a468e1309f3b6a325f6681c845bc605a1caf2aaa3884ec2a1b228be2";
+    "5264cd89a468e1309f3b6a325f6681c845bc605ac1af2aaa3884ec2a1b228be2";
 
 QByteArray leafFingerprint(QByteArray pem) {
     pem = pem.trimmed();
@@ -534,12 +534,15 @@ class ReportWindow final : public QDialog {
         const auto invalid=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
         const auto mismatch=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT;
         const auto during=QDateTime::fromString("2026-12-16T00:00:00Z",Qt::ISODate).toSecsSinceEpoch();
-        const QByteArray pin=stationsFingerprint;
+        // Independently computed from the original Stations DER certificate.
+        // Testing against the production constant itself missed a transposed digit.
+        const auto pin=QByteArray::fromBase64("UmTNiaRo4TCfO2oyX2aByEW8YFrBryqqOITsKhsii+I=").toHex();
         if (!matchesStations(stations,invalid,pin,during) ||
             !matchesStations(stations,mismatch,pin,during) ||
             matchesStations(stations,invalid,pin,0) ||
             matchesStations(stations,invalid,pin,1893456000) ||
             matchesStations(stations,invalid,QByteArray(64,'0'),during) ||
+            matchesStations(stations,invalid,"5264cd89a468e1309f3b6a325f6681c845bc605a1caf2aaa3884ec2a1b228be2",during) ||
             matchesStations(stations,invalid,{},during) ||
             matchesStations(QUrl("https://example.org/"),invalid,pin,during) ||
             matchesStations(QUrl("https://airwave.coxhn.net:444/"),invalid,pin,during) ||
