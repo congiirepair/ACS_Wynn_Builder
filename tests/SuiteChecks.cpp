@@ -2,6 +2,7 @@
 #error Build only as a room test
 #endif
 #include "ACS_Wynn_Builder.cpp"
+#include "WorkspaceChecks.h"
 #include <QtWidgets>
 #include "rooms/SuiteExecution.h"
 #include "rooms/SuiteAudit.h"
@@ -640,6 +641,7 @@ int main(int argc,char** argv) {
     auto* roomHeader=room->findChild<QWidget*>("roomHeader");
     CHECK(signInError && roomHeader && !signInError->isVisible() && !roomHeader->isVisible());
     snap("signin",438,296);
+    CHECK(checkWorkspace(*room,"Wynn Towers",true));
     CHECK(user->width()>=300 && room->focusWidget()==user);
     user->setText("   ");
     password->setText("fixture-only");
@@ -778,7 +780,10 @@ int main(int argc,char** argv) {
     w.findChild<QLineEdit*>("orderSSID")->setText("Summit Guest");
     w.findChild<QLineEdit*>("orderVlan")->setText("205");
     w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
-    snap("order"); snap("small",860,560);
+    snap("order");
+    CHECK(checkWorkspace(*room,"Wynn Towers"));
+    snap("small",860,560);
+    CHECK(checkWorkspace(*room,"Wynn Towers"));
     CHECK(tab(Action::Deploy)->width()>tab(Action::Deploy)->fontMetrics().horizontalAdvance("Provision")+18);
     snap("move");
     CHECK(apply(false) && groups->currentData().toString()==sources().key("WC") && groups->findData("ACS_Summit_WC")==-1);
@@ -869,6 +874,8 @@ int main(int argc,char** argv) {
     tab(Action::Deploy)->click();
     CHECK(cust->isVisible());
     cust->setText("Summit"); enter("Summit Guest 2"); snap("officeOrder"); snap("officeSmall",860,560);
+    CHECK(checkWorkspace(*room,"Wynn Towers"));
+    CHECK(tab(Action::OfficeAdd)->width()>=tab(Action::OfficeAdd)->sizeHint().width());
     CHECK(!tab(Action::Move));
     CHECK(!all->isVisible() && !review->isEnabled());
     table->topLevelItem(0)->setCheckState(0,Qt::Checked);

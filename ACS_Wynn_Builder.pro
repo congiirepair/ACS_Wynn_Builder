@@ -1,4 +1,4 @@
-QT += widgets network
+QT += widgets network opengl openglwidgets
 CONFIG += release c++17
 CONFIG -= debug
 QMAKE_CXXFLAGS += /utf-8 /wd4996
@@ -10,8 +10,8 @@ contains(CONFIG, room_testing) {
     SOURCES += rooms/SuiteWorkflow.cpp rooms/SuitePanel.cpp rooms/SuiteController.cpp
     HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h rooms/SuiteAudit.h
 }
-SOURCES += StarfieldBackground.cpp OrderImport.cpp OrderOcr.cpp
-HEADERS += PasswordField.h ACS_Wynn_Builder.h StarfieldBackground.h OrderImport.h
+SOURCES += MidnightWorkspace.cpp OrderImport.cpp OrderOcr.cpp
+HEADERS += PasswordField.h ACS_Wynn_Builder.h MidnightWorkspace.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui
 HEADERS += WorkspaceOutput.h
 exists($$PWD/fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Regular.otf) {

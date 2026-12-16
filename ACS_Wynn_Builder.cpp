@@ -8,6 +8,8 @@
 #endif
 #include "OrderImport.h"
 #include "PasswordField.h"
+#include "MidnightWorkspace.h"
+#include <QButtonGroup>
 #include <QGuiApplication>
 #include <QFontDatabase>
 #include <QCoreApplication>
@@ -1205,7 +1207,7 @@ QString summarizeCiscoWlanIds(const QString& rawSummary) {
 // ====================================================
 
 ArubaHighlighter::ArubaHighlighter(QTextDocument* parent) : QSyntaxHighlighter(parent) {
-    keywordFormat.setForeground(QColor("#f3cd86"));
+    keywordFormat.setForeground(QColor("#acdfff"));
     keywordFormat.setFontWeight(QFont::Bold);
     stringFormat.setForeground(QColor("#aedbc7"));
     commentFormat.setForeground(QColor("#bcbec4"));
@@ -1871,6 +1873,11 @@ bool fetchCiscoWlanSummaryTrusted(const QString& ip, const QString& user, const 
 
 void loadWorkspaceFonts() {
     static const bool loaded = [] {
+        for (const auto *face : {"SemiBold", "Bold"}) {
+            const auto path = QString(":/fonts/Montserrat/Montserrat-%1.otf").arg(face);
+            if (QFontDatabase::addApplicationFont(path) < 0)
+                qWarning() << "Unable to load embedded heading font" << path;
+        }
 #ifdef ACS_BUNDLED_SATOSHI
         for (const auto* face : {"Regular", "Medium", "Bold"}) {
             const auto path = QString(":/fonts/Satoshi-%1.otf").arg(face);
@@ -3668,8 +3675,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     setWindowIcon(QIcon(":/logo.png"));
     setWindowTitle("ACS Hotel WiFi Builder");
     const QRect available = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 720);
-    const int targetWidth = qBound(860, available.width() - 28, 1080);
-    const int targetHeight = qBound(560, available.height() - 16, 680);
+    const int targetWidth = qBound(860, available.width() - 28, 1220);
+    const int targetHeight = qBound(560, available.height() - 46, 740);
     resize(targetWidth, targetHeight);
     setMinimumSize(860, 560);
     setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
@@ -3737,10 +3744,11 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto* outputPanel = new QFrame(this);
     outputPanel->setObjectName("outputPanel");
     auto* outputPanelLayout = new QVBoxLayout(outputPanel);
-    outputPanelLayout->setContentsMargins(22, 9, 22, 11);
+    outputPanelLayout->setContentsMargins(14, 9, 14, 11);
     outputPanelLayout->setSpacing(12);
     auto* outputHeader = new QHBoxLayout;
     outputTitleLabel = new QLabel("Live preview", outputPanel);
+    outputTitleLabel->setWordWrap(true);
     outputTitleLabel->setObjectName("panelTitle");
     outputHeader->addWidget(outputTitleLabel);
     outputHeader->addStretch();
@@ -3839,7 +3847,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     passRow->removeWidget(chkArubaNoPassword);
     auto* options = new QHBoxLayout;
     options->setContentsMargins(0, 4, 0, 0);
-    options->setSpacing(18);
+    options->setSpacing(10);
     options->addWidget(chkHideSsid);
     options->addWidget(chkArubaNoPassword);
     options->addWidget(chkArubaSplashPage);
@@ -3872,6 +3880,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     towersGroup->setClearButtonEnabled(true);
     towersGroup->setToolTip("Enter a customer name or the full ACS_ group name. Use letters, numbers, hyphens and underscores.");
     auto* label=new QLabel("Custom ACS group",towersGroupRow);
+    label->setObjectName("fieldCaption");
     label->setBuddy(towersGroup);
     groupRow->addWidget(label);
     groupRow->addWidget(towersGroup,1);
@@ -3923,25 +3932,36 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     modeTabs->setUsesScrollButtons(false);
     connect(modeTabs, &QTabBar::currentChanged, this, &ACS_Wynn_Builder::on_modeTabs_currentChanged);
 
-    auto* toolbar = new QFrame(this);
-    toolbar->setObjectName("mainToolbar");
-    auto* toolbarLayout = new QHBoxLayout(toolbar);
-    toolbarLayout->setContentsMargins(22, 8, 12, 8);
-    toolbarLayout->setSpacing(10);
-    auto* mark = new QLabel(toolbar);
-    mark->setPixmap(QIcon(":/wifi.svg").pixmap(QSize(24, 24)));
-    toolbarLayout->addWidget(mark);
-    auto* appName = new QLabel("ACS WiFi Builder", toolbar);
-    appName->setObjectName("appName");
-    toolbarLayout->addWidget(appName);
-    toolbarLayout->addSpacing(16);
+    auto *workspace = new MidnightWorkspace(ui->centralWidget);
+    auto *toolbar = workspace->header;
+    auto *nav = workspace->navigation;
     auto* vendorSwitch = new QFrame(toolbar);
     vendorSwitch->setObjectName("vendorSwitch");
     auto* vendorLayout = new QHBoxLayout(vendorSwitch);
     vendorLayout->setContentsMargins(2, 2, 2, 2);
     vendorLayout->addWidget(modeTabs);
-    toolbarLayout->addWidget(vendorSwitch);
-    toolbarLayout->addStretch();
+    nav->addWidget(vendorSwitch,0,Qt::AlignHCenter);
+    nav->addSpacing(6);
+    // Keep the existing site model and its target/session handlers authoritative.
+    ui->mainLayout->removeWidget(ui->siteTabs);
+    ui->siteTabs->hide();
+    auto *sites = new QWidget;
+    auto *links = new QVBoxLayout(sites);
+    links->setContentsMargins(0,0,0,0);
+    links->setSpacing(5);
+    auto *siteButtons = new QButtonGroup(sites);
+    for (int i=0; i<ui->siteTabs->count(); ++i) {
+        auto *button = new QPushButton(siteDisplayName(i).replace("&","&&"));
+        button->setObjectName("siteLink");
+        button->setCheckable(true);
+        button->setEnabled(ui->siteTabs->isTabEnabled(i));
+        button->setToolTip(ui->siteTabs->tabToolTip(i));
+        links->addWidget(button);
+        siteButtons->addButton(button,i);
+    }
+    connect(siteButtons,&QButtonGroup::idClicked,ui->siteTabs,&QTabWidget::setCurrentIndex);
+    nav->addWidget(sites);
+    nav->addStretch();
     auto *importOrder=new QPushButton("Import order",toolbar);
     importOrder->setObjectName("importOrder");
     importOrder->setIcon(QIcon(":/import.svg"));
@@ -3950,7 +3970,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto *roomButton=new QPushButton("Room WiFi",toolbar);
     roomButton->setObjectName("roomWifiButton");
     roomButton->setToolTip("Look up rooms, review WLANs and move or restore checked access points.");
-    toolbarLayout->addWidget(roomButton);
+    workspace->setHeaderAction(roomButton,Qt::AlignLeft);
     auto roomVisibility=[this,roomButton] {
         roomButton->setVisible(modeTabs->currentIndex()==0 && ui->siteTabs->currentIndex()==WynnTowers);
     };
@@ -3966,7 +3986,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         updateLivePreview();
     });
 #endif
-    toolbarLayout->addWidget(importOrder);
+    workspace->setHeaderAction(importOrder,Qt::AlignRight);
     const auto openOrder=[this](const QImage &screenshot){
         const bool cisco=modeTabs->currentIndex()==1;
         const int site=ui->siteTabs->currentIndex();
@@ -4053,7 +4073,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     qApp->installEventFilter(new ScreenshotPasteFilter(importOrder,openOrder));
     auto* version = new QLabel("v" + installedVersionLabel(), toolbar);
     version->setObjectName("secondary");
-    toolbarLayout->addWidget(version);
+    version->setAlignment(Qt::AlignCenter);
+    version->setWordWrap(true);
     btnUpdateApp = new QPushButton("Update app", toolbar);
     btnUpdateApp->setObjectName("btn_update_app");
     btnUpdateApp->setToolTip("Choose a release to install in this folder.");
@@ -4062,9 +4083,9 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     btnUpdateApp->hide();
     ui->btn_deploy->setToolTip("Controller changes are disabled in this QA build.");
 #else
-    toolbarLayout->addWidget(btnUpdateApp);
+    nav->addWidget(btnUpdateApp);
 #endif
-    ui->mainLayout->insertWidget(ui->mainLayout->indexOf(ui->card1), toolbar);
+    nav->addWidget(version);
     connect(btnUpdateApp, &QPushButton::clicked, this, &ACS_Wynn_Builder::on_btn_update_app_clicked);
 
     apGroupSelectorFrame = new QFrame(this);
@@ -4092,7 +4113,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         rowWidget = new QWidget(buyoutOptionsFrame);
         QHBoxLayout* rowLayout = new QHBoxLayout(rowWidget);
         rowLayout->setContentsMargins(0, 0, 0, 0);
-        rowLayout->setSpacing(14);
+        rowLayout->setSpacing(10);
         buyoutOptionsFrameLayout->addWidget(rowWidget);
         return rowLayout;
         };
@@ -4140,6 +4161,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
 
     auto addCiscoField = [&](int row, int column, const QString& labelText, QLineEdit*& field, const QString& placeholder) {
         QLabel* label = new QLabel(labelText, ciscoDetailsFrame);
+        label->setObjectName("fieldCaption");
         field = new QLineEdit(ciscoDetailsFrame);
         field->setPlaceholderText(placeholder);
         label->setBuddy(field);
@@ -4190,6 +4212,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ciscoDetailsLayout->addWidget(chkCiscoSplashPage, 7, 1);
 
     QLabel* ciscoVlanLabel = new QLabel("VLAN or interface", ciscoDetailsFrame);
+    ciscoVlanLabel->setObjectName("fieldCaption");
     ciscoVlan = new QComboBox(ciscoDetailsFrame);
     ciscoVlan->setEditable(true);
     ciscoVlan->setInsertPolicy(QComboBox::NoInsert);
@@ -4241,10 +4264,11 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ciscoLoginLayout->addLayout(connectionHeading);
 
     auto* connection = new QGridLayout;
-    connection->setHorizontalSpacing(10);
+    connection->setHorizontalSpacing(8);
     connection->setVerticalSpacing(5);
     auto addLogin = [&](int column, const QString& title, QLineEdit*& field) {
         auto* label = new QLabel(title, ciscoLoginFrame);
+        label->setObjectName("fieldCaption");
         field = new QLineEdit(ciscoLoginFrame);
         label->setBuddy(field);
         connection->addWidget(label, 0, column);
@@ -4252,6 +4276,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         connection->setColumnStretch(column, 1);
     };
     addLogin(0, "Controller IP", ciscoControllerIpField);
+    ciscoControllerIpField->setMinimumWidth(128);
     addLogin(1, "Username", ciscoControllerUserField);
     addLogin(2, "Password", ciscoControllerPassField);
     configurePasswordField(ciscoControllerPassField, PasswordKind::Controller);
@@ -4535,7 +4560,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     scroll->setFrameShape(QFrame::NoFrame);
     auto* form = workspaceForm = new QWidget;
     auto* formLayout = new QVBoxLayout(form);
-    formLayout->setContentsMargins(22, 11, 22, 4);
+    formLayout->setContentsMargins(14, 11, 14, 4);
     formLayout->setSpacing(8);
     for (QWidget* section : QList<QWidget*>{ui->card4, ciscoLoginFrame,
              ui->card1, ciscoFrame, apGroupSelectorFrame, buyoutOptionsFrame}) {
@@ -4547,34 +4572,37 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     formLayout->addStretch();
     scroll->setWidget(form);
     form->setAutoFillBackground(false);
+    scroll->viewport()->setAutoFillBackground(false);
     paneLayout->addWidget(scroll, 1);
     paneLayout->addWidget(actionPanelFrame);
     workspaceSplitter->addWidget(outputPanel);
-    auto *siteBar=new QFrame;
-    siteBar->setObjectName("siteBar");
-    ui->siteTabs->tabBar()->setDrawBase(false);
-    auto *siteLayout=new QHBoxLayout(siteBar);
-    siteLayout->setContentsMargins(10,0,10,0);
-    siteLayout->addWidget(ui->siteTabs);
-    ui->mainLayout->addWidget(siteBar);
-    ui->mainLayout->addWidget(workspaceSplitter, 1);
+    ui->mainLayout->addWidget(workspace,1);
+    workspace->content->addWidget(workspaceSplitter, 1);
+    auto syncHeading = [this,workspace,siteButtons,sites] {
+        const bool aruba = modeTabs->currentIndex()==0;
+        const int site = ui->siteTabs->currentIndex();
+        sites->setVisible(aruba);
+        if (auto *button=siteButtons->button(site)) button->setChecked(true);
+        workspace->title->setText(aruba ? siteDisplayName(site) : QStringLiteral("Cisco"));
+    };
+    connect(modeTabs,&QTabBar::currentChanged,this,syncHeading);
+    connect(ui->siteTabs,&QTabWidget::currentChanged,this,syncHeading);
+    syncHeading();
 #ifdef ACS_ROOM_WORKFLOW
     auto *rooms=new RoomPanel(apData.towers.ip,apData.towers.path,this);
-    ui->mainLayout->addWidget(rooms,1);
-    const auto showWorkspace=[this,rooms,siteBar,workspaceSplitter,importOrder] {
+    workspace->content->addWidget(rooms,1);
+    const auto showWorkspace=[this,rooms,workspaceSplitter,importOrder] {
         const bool aruba=modeTabs->currentIndex()==0;
         const bool towers=aruba && ui->siteTabs->currentIndex()==WynnTowers;
         statusBar()->clearMessage();
-        siteBar->setVisible(aruba);
         importOrder->setVisible(!towers);
         rooms->setVisible(towers);
         workspaceSplitter->setVisible(!towers);
     };
 #else
-    const auto showWorkspace=[this,siteBar,importOrder] {
+    const auto showWorkspace=[this,importOrder] {
         const bool aruba=modeTabs->currentIndex()==0;
         statusBar()->clearMessage();
-        siteBar->setVisible(aruba);
         importOrder->setVisible(!aruba || ui->siteTabs->currentIndex()!=WynnTowers
                                 || towersAction->currentIndex()==NewWlan);
         syncTowersForm();
@@ -4587,11 +4615,12 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(ui->siteTabs,&QTabWidget::currentChanged,this,showWorkspace);
     showWorkspace();
 
-    configurationPane->setMinimumWidth(520);
-    outputPanel->setMinimumWidth(320);
+    configurationPane->setMinimumWidth(437);
+    outputPanel->setMinimumWidth(242);
     workspaceSplitter->setSizes({604, 426});
 
-    const QList<QWidget*> tabOrder{modeTabs, btnUpdateApp, ui->siteTabs->tabBar(),
+    const QList<QWidget*> tabOrder{modeTabs, siteButtons->button(WynnEncore),siteButtons->button(Stations),
+        siteButtons->button(WynnTowers),btnUpdateApp,
         ui->entry_ip, ui->entry_user, ui->entry_ssh_pass, ciscoControllerIpField,
         ciscoControllerUserField, ciscoControllerPassField, ui->btn_test_ssh, btnCheckWlanIds,
         ui->entry_essid, ui->entry_vlan, ui->combo_auth, ui->entry_psk, ui->entry_path,
@@ -4622,10 +4651,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     syncModeUi();
     on_siteTabs_currentChanged(ui->siteTabs->currentIndex());
 
-    if (ui->siteTabs) {
-        ui->siteTabs->setFixedHeight(40);
-        ui->siteTabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    }
     if (ui->card4) {
         ui->card4->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
         ui->card4->setMaximumHeight(ui->card4->sizeHint().height() + 12);
@@ -4790,7 +4815,7 @@ void ACS_Wynn_Builder::setOutputText(const QString& text, OutputKind kind) {
         editor->setProperty("preview", preview);
         editor->style()->unpolish(editor);
         editor->style()->polish(editor);
-        editor->setTabStopDistance(preview ? 132 : 28);
+        editor->setTabStopDistance(preview ? 102 : 28);
     }
     editor->setLineWrapMode(preview || error ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     editor->document()->setProperty("script", script && !error);
@@ -5983,7 +6008,6 @@ void ACS_Wynn_Builder::syncModeUi() {
     const int minimumWindowHeight = isCiscoMode ? 560 : 540;
 
     ui->card1->setVisible(!isCiscoMode);
-    ui->siteTabs->setVisible(!isCiscoMode);
     ui->card4->setVisible(!isCiscoMode);
 
     ui->btn_wizard->setVisible(false);
@@ -6615,7 +6639,7 @@ void ACS_Wynn_Builder::resizeEvent(QResizeEvent* event) {
     const bool compact = height() < 620;
     if (!workspaceForm || compactForm == compact) return;
     compactForm = compact;
-    workspaceForm->layout()->setContentsMargins(22, compact ? 5 : 11, 22, compact ? 0 : 4);
+    workspaceForm->layout()->setContentsMargins(14, compact ? 5 : 11, 14, compact ? 0 : 4);
     workspaceForm->layout()->setSpacing(compact ? 4 : 8);
     ui->gridLayoutSSH->setVerticalSpacing(compact ? 3 : 5);
     ui->gridLayout1->setVerticalSpacing(compact ? 3 : 5);

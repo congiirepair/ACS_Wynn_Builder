@@ -1,4 +1,6 @@
-# Wynn Towers Room WiFi • 2.5.9-towers.11
+# Wynn Towers Room WiFi • 2.5.9-towers.12
+
+The optional Windows build uses hardware acceleration for the background when available. Older graphics drivers use a lower-resolution CPU animation. Turning off animation effects in Windows gives a still background on launch. For troubleshooting, set `ACS_DISABLE_GPU=1` before starting the app to force the CPU path.
 
 ## Read inventory
 
@@ -6,7 +8,7 @@ Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and
 
 ## Choose an action
 
-After selecting an AP group, use the action tabs or press **Ctrl+K**. Search for **Provision**, **Add WLAN to Group** or **Remove**. Up and Down change the highlight. Enter or a displayed number selects a tab. Esc cancels. Only actions available to the selected group appear. Selecting a tab never runs a change.
+After selecting an AP group, use the left menu or press **Ctrl+K**. Search for **Provision**, **Add WLAN to Group** or **Remove**. Up and Down change the highlight. Enter or a displayed number selects an action. Esc cancels. Only actions available to the selected group appear. Selecting an action never runs a change.
 
 ## Provision
 

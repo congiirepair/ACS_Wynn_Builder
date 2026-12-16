@@ -12,6 +12,9 @@
 		<file alias="eye.svg">icons/eye.svg</file>
 		<file alias="eye-off.svg">icons/eye-off.svg</file>
 		<file>graphite.qss</file>
+        <file>fonts/Montserrat/Montserrat-Bold.otf</file>
+        <file>fonts/Montserrat/Montserrat-SemiBold.otf</file>
+        <file>fonts/Montserrat/OFL.txt</file>
 		<file alias="import.svg">icons/import.svg</file>
 		<file alias="wifi.svg">icons/wifi.svg</file>
     </qresource>

@@ -2,6 +2,7 @@
 #error Build using CONFIG+=qa_tests or CONFIG+=release_checks.
 #endif
 #include "ACS_Wynn_Builder.cpp"
+#include "WorkspaceChecks.h"
 #include <QtWidgets>
 static int checks=0;
 #define CHECK(condition) do {++checks; if (!(condition)) {fprintf(stderr,"FAILED line %d: %s\n",__LINE__,#condition); return 1;}} while(false)
@@ -17,7 +18,7 @@ int main(int argc,char **argv) {
     ACS_Wynn_Builder window;
     window.show();
 #ifdef ACS_BUNDLED_SATOSHI
-    for (const char* name : {"entry_essid", "appName", "btn_generate", "text_output"}) {
+    for (const char* name : {"entry_essid", "entry_vlan", "btn_generate", "text_output"}) {
         const auto* widget = window.findChild<QWidget*>(name);
         CHECK(widget && QFontInfo(widget->font()).family().startsWith("Satoshi"));
     }
@@ -47,6 +48,26 @@ int main(int argc,char **argv) {
     auto *buyout=window.findChild<QFrame*>("buyoutOptionsFrame");
     CHECK(tabs && role && action && group && existing && out && deploy && remove && create && tabs->count()==3);
     CHECK(!window.findChild<QWidget*>("roomPanel") && !window.findChild<QWidget*>("roomSearch"));
+    const auto sites=window.findChildren<QPushButton*>("siteLink");
+    CHECK(sites.size()==3);
+    for (auto size : {QSize(860,560),QSize(1200,740)}) {
+        window.resize(size);
+        for (int i=0; i<sites.size(); ++i) {
+            sites.at(i)->click();
+            app.processEvents(); app.processEvents();
+            CHECK(tabs->currentIndex()==i && sites.at(i)->isChecked());
+            CHECK(checkWorkspace(window,siteDisplayName(i)));
+        }
+        mode->setCurrentIndex(1);
+        app.processEvents(); app.processEvents();
+        CHECK(checkWorkspace(window,"Cisco") && !sites.first()->isVisible());
+        mode->setCurrentIndex(0);
+        sites.first()->click();
+    }
+    for (auto name : {"controllerTitle","networkTitle","label_ssid","panelTitle","fieldCaption"}) {
+        auto *label=window.findChild<QLabel*>(name);
+        CHECK(label && QFontInfo(label->font()).family().startsWith("Montserrat"));
+    }
     const auto checkVisibility=[&](QLineEdit *field,bool visible) {
         if (!field) return false;
         auto *toggle=field->findChild<QAction*>("togglePasswordVisibility");

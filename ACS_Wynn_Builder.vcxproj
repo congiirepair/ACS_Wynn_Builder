@@ -37,12 +37,12 @@
   </ImportGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="QtSettings">
     <QtInstall>6.11.0_msvc2022_64</QtInstall>
-    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets</QtModules>
+    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets;opengl;openglwidgets</QtModules>
     <QtBuildConfig>debug</QtBuildConfig>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="QtSettings">
     <QtInstall>6.11.0_msvc2022_64</QtInstall>
-    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets</QtModules>
+    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets;opengl;openglwidgets</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
   </PropertyGroup>
   <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') or !Exists('$(QtMsBuild)\qt.props')">
@@ -132,7 +132,7 @@
     <QtRcc Include="ACS_Wynn_Builder.qrc" />
     <QtUic Include="ACS_Wynn_Builder.ui" />
     <QtMoc Include="ACS_Wynn_Builder.h" />
-    <QtMoc Include="StarfieldBackground.h" />
+    <ClInclude Include="MidnightWorkspace.h" />
     <ClCompile Include="ACS_Wynn_Builder.cpp" />
     <ClCompile Include="OrderImport.cpp" />
     <ClCompile Include="OrderOcr.cpp">
@@ -140,7 +140,7 @@
     </ClCompile>
     <ClInclude Include="OrderImport.h" />
     <ClInclude Include="PasswordField.h" />
-    <ClCompile Include="StarfieldBackground.cpp" />
+    <ClCompile Include="MidnightWorkspace.cpp" />
     <ClCompile Include="main.cpp" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="stdafx.h" />

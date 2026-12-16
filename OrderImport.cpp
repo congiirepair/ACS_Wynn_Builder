@@ -437,6 +437,7 @@ bool review(QWidget *parent,const QString &target,bool cisco,Order &order,const 
     status->setObjectName("secondary");
     layout->addWidget(status);
     auto *fields=new QWidget;
+    fields->setObjectName("importFields");
     auto *grid=new QFormLayout(fields);
     grid->setContentsMargins(0,0,0,0);
     grid->setVerticalSpacing(8);

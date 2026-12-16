@@ -1,5 +1,6 @@
 #include "SuitePanel.h"
 #include "PasswordField.h"
+#include "MidnightWorkspace.h"
 #include <QtWidgets>
 #include <algorithm>
 #include <utility>
@@ -21,7 +22,7 @@ QLineEdit *field(QString name,QString placeholder) {
     return e;
 }
 void input(QGridLayout *grid,int row,int column,QString title,QWidget *field) {
-    auto *l=label(title);
+    auto *l=label(title,"fieldCaption");
     l->setBuddy(field);
     grid->addWidget(l,row,column);
     grid->addWidget(field,row+1,column);
@@ -37,7 +38,7 @@ QIcon actionIcon(Action action,bool picker=false) {
         QPainter pen(&pm);
         pen.setRenderHint(QPainter::Antialiasing);
         pen.scale(40./24,40./24);
-        pen.setPen(QPen(QColor(picker && state==QIcon::On?"#271d0d":remove?"#ffb6ae":state==QIcon::On?"#ebbd67":"#e0e1e3"),
+        pen.setPen(QPen(QColor(picker && state==QIcon::On?"#09132a":remove?"#ffb6ae":state==QIcon::On?"#a6dfff":"#e0e1e3"),
                         1.8,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         if (remove) {
             pen.drawLine(3,6,21,6);
@@ -183,7 +184,7 @@ public:
         setObjectName("roomWindow");
         setWindowTitle("Wynn Towers | Room WiFi");
         setWindowFlag(Qt::WindowMaximizeButtonHint);
-        resize(438,296);
+        resize(606,316);
         auto *layout=new QVBoxLayout(this);
         layout->setContentsMargins(0,0,0,0);
         panel=new RoomPanel(host,node,this);
@@ -213,15 +214,15 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     setObjectName("roomPanel");
     auto *root=new QVBoxLayout(this);
     root->setSpacing(0); root->setContentsMargins(0,0,0,0);
-    header=new QFrame;
+    auto *shell=new MidnightWorkspace(this);
+    root->addWidget(shell);
+    auto *nav=shell->navigation;
+    header=shell->header;
     header->setObjectName("roomHeader");
-    auto *bar=new QHBoxLayout(header);
-    bar->setContentsMargins(20,8,20,10); bar->setSpacing(8);
-    bar->addWidget(label("Room WiFi","panelTitle"));
-    bar->addSpacing(8);
+    shell->title->setText("Wynn Towers");
     mode=label(server.host,"secondary");
     mode->setWordWrap(true);
-    bar->addWidget(mode,1);
+    shell->setHeaderAction(mode,Qt::AlignLeft);
     read=new QPushButton("Sign in");
     read->setAutoDefault(false);
     read->setEnabled(false);
@@ -234,14 +235,15 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     quickActions=new QPushButton("Actions   Ctrl+K");
     quickActions->setObjectName("quickActions");
     quickActions->setAutoDefault(false);
-    bar->addWidget(quickActions); bar->addWidget(orders); bar->addWidget(refreshButton);
+    shell->setHeaderAction(refreshButton,Qt::AlignRight);
     auto *shortcut=new QShortcut(QKeySequence("Ctrl+K"),this);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(shortcut,&QShortcut::activated,this,[this]{showActions();});
     connect(quickActions,&QPushButton::clicked,this,[this]{showActions();});
     connect(orders,&QPushButton::clicked,this,[this]{manageOrders();});
-    root->addWidget(header);
     emptyState=new QWidget;
+    emptyState->setObjectName("roomLogin");
+    emptyState->setAttribute(Qt::WA_StyledBackground);
     auto *emptyLayout=new QVBoxLayout(emptyState);
     emptyLayout->setContentsMargins(26,8,26,24);
     emptyLayout->setSpacing(8);
@@ -252,6 +254,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     signIn->setContentsMargins(0,0,0,0);
     signIn->setVerticalSpacing(6);
     emptyTitle=label("Wynn Towers","signInTitle");
+    emptyTitle->setAlignment(Qt::AlignCenter);
     signIn->addWidget(emptyTitle,0,0);
     emptyTitle->setToolTip(server.host+"   "+server.node);
     emptyDetails=label("","signInError");
@@ -291,14 +294,16 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         loginPassword->clear();
         startOperation(login,false,{});
     });
-    root->addWidget(emptyState,1);
+    shell->content->addWidget(emptyState,1);
     editor=new QWidget;
+    editor->setObjectName("roomEditor");
+    editor->setAttribute(Qt::WA_StyledBackground);
     auto *workspace=new QVBoxLayout(editor);
     workspace->setContentsMargins(0,0,0,0); workspace->setSpacing(0);
     actionBar=new QFrame;
     actionBar->setObjectName("roomActions");
-    auto *tabs=new QHBoxLayout(actionBar);
-    tabs->setContentsMargins(14,0,14,0); tabs->setSpacing(12);
+    auto *tabs=new QVBoxLayout(actionBar);
+    tabs->setContentsMargins(0,0,0,0); tabs->setSpacing(5);
     operations=new QButtonGroup(this);
     operations->setObjectName("roomActionsGroup");
     auto tab=[&](Action action,const QString &text,bool removal=false) {
@@ -307,7 +312,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         button->setAutoDefault(false);
         button->setObjectName(removal?"removeTab":"actionTab");
         button->setIcon(actionIcon(action));
-        button->setIconSize(QSize(24,19));
+        button->setIconSize(QSize(18,18));
         tabs->addWidget(button);
         operations->addButton(button,int(action));
     };
@@ -315,14 +320,16 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     tab(Action::Add,addWlanLabel);
     tab(Action::Deploy,"Provision");
     operations->button(int(Action::Deploy))->setToolTip("Create the group and customer WLAN, then move the checked APs.");
-    tabs->addStretch();
     tab(Action::Cleanup,"Remove",true);
     tab(Action::DirectDetach,"Remove",true);
-    workspace->addWidget(actionBar);
+    nav->addWidget(actionBar);
+    nav->addStretch();
+    nav->addWidget(orders);
+    nav->addWidget(quickActions);
     auto *columns=new QHBoxLayout;
     workspace->addLayout(columns,1);
     columns->setContentsMargins(0,0,0,0); columns->setSpacing(0);
-    root->addWidget(editor,1);
+    shell->content->addWidget(editor,1);
     auto *left=new QVBoxLayout;
     left->setContentsMargins(20,8,16,10);
     left->setSpacing(8);
@@ -344,8 +351,8 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     table->setRootIsDecorated(false);
     table->setUniformRowHeights(true);
     table->header()->setStretchLastSection(false);
-    table->setColumnWidth(0,76); table->setColumnWidth(1,176);
-    table->header()->setSectionResizeMode(2,QHeaderView::Stretch);
+    table->setColumnWidth(0,72); table->setColumnWidth(1,148);
+    table->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
     table->setColumnWidth(3,68);
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     left->addWidget(table,1);
@@ -362,7 +369,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     assignment->setWordWrap(true);
     assignment->setTextInteractionFlags(Qt::TextSelectableByMouse);
     left->addWidget(assignment);
-    left->insertWidget(1,label("AP group"));
+    left->insertWidget(1,label("AP group","fieldCaption"));
     group=new QComboBox; group->setObjectName("roomGroup");
     group->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     group->setAccessibleName("Source or existing group");
@@ -377,7 +384,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     auto *scroll=new QScrollArea;
     scroll->setObjectName("orderScroll"); scroll->setWidgetResizable(true);
     form=new QWidget; form->setObjectName("orderForm");
-    auto *details=new QVBoxLayout(form); details->setContentsMargins(18,10,18,2); details->setSpacing(6);
+    auto *details=new QVBoxLayout(form); details->setContentsMargins(12,10,12,2); details->setSpacing(6);
     formTitle=label("Choose an AP group","panelTitle");
     details->addWidget(formTitle);
     customer=field("orderCustomer","1–16 letters, digits or hyphens");
@@ -386,7 +393,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     details->addWidget(customer);
     target=label("","location"); target->setWordWrap(true);
     details->addWidget(target);
-    codeLabel=label("Customer Name");
+    codeLabel=label("Customer Name","fieldCaption");
     codeLabel->setBuddy(customer);
     details->insertWidget(1,codeLabel);
     useOrder=new QCheckBox("Use existing group and WLANs");
@@ -400,8 +407,8 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     removeChoices->setStyleSheet(
         "QRadioButton { spacing: 8px; padding: 3px 0; }"
         "QRadioButton::indicator { width: 12px; height: 12px; border-radius: 7px; border: 1px solid #a1a1a6; background: #191a1d; }"
-        "QRadioButton::indicator:checked { border-color: #efbc60; background: #efbc60; }"
-        "QRadioButton:focus { color: #f3cd86; }");
+        "QRadioButton::indicator:checked { border-color: #a6dfff; background: #a6dfff; }"
+        "QRadioButton:focus { color: #a6dfff; }");
     choices->setContentsMargins(0,0,0,0);
     closeOrder=new QRadioButton("Restore APs and delete ACS group");
     closeOrder->setObjectName("closeOrder");
@@ -443,6 +450,8 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     message->setMaximumHeight(78);
     details->addStretch();
     scroll->setWidget(form);
+    form->setAutoFillBackground(false);
+    scroll->viewport()->setAutoFillBackground(false);
     right->addWidget(scroll,1);
     buttons=new QWidget;
     auto *foot=new QVBoxLayout(buttons); foot->setContentsMargins(18,4,18,14); foot->setSpacing(8);
@@ -450,7 +459,7 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
     review=new QPushButton("Review change"); review->setObjectName("reviewOrder");
     foot->addWidget(review);
     right->addWidget(buttons);
-    panel->setMinimumWidth(380);
+    panel->setMinimumWidth(320);
     columns->addWidget(panel,2);
 
     connect(useOrder,&QCheckBox::toggled,this,[this]{ key->clear(); ssid->clear(); vlan->clear(); describe(); });
@@ -546,7 +555,7 @@ void RoomPanel::endSession() {
     emptyDetails->setStyleSheet({});
     populate();
     window()->setWindowState(Qt::WindowNoState);
-    window()->resize(438,296);
+    window()->resize(606,316);
 }
 
 void RoomPanel::signInError(const QString &text,bool write) {
@@ -579,7 +588,7 @@ void RoomPanel::populate(QString preferred) {
     if (firstRead && !window()->isMaximized()) {
         auto *dialog=window();
         const auto area=dialog->screen()->availableGeometry();
-        const auto size=QSize(1100,710).boundedTo(area.size()-QSize(24,60));
+        const auto size=QSize(1220,740).boundedTo(area.size()-QSize(24,60));
         auto center=dialog->frameGeometry().center();
         QRect rect(QPoint(),size);
         rect.moveCenter(center);
@@ -592,8 +601,8 @@ void RoomPanel::populate(QString preferred) {
     refreshButton->setVisible(ready);
     refreshButton->setEnabled(ready && !task);
     mode->setText(!ready ? server.host+"   ·   "+server.node :
-        server.canDeploy()?"LIVE   ·   "+server.host+"   ·   "+QTime::currentTime().toString("h:mm AP"):"Controller inventory   ·   Read only");
-    mode->setStyleSheet(ready?"color:#f3cd86; font-weight:600;":"color:#ceced0;");
+        server.canDeploy()?"LIVE   ·   "+server.host+"\n"+QTime::currentTime().toString("h:mm AP"):"Controller inventory   ·   Read only");
+    mode->setStyleSheet(ready?"color:#c7e6ff; font-weight:600;":"color:#ceced0;");
     group->clear(); group->addItem("Choose a group");
     QStringList managed,base,direct;
     for (auto i=state.groups.cbegin();i!=state.groups.cend();++i) {
@@ -648,6 +657,11 @@ void RoomPanel::display() {
         if (!canMove) row->setToolTip(0,digi(ap.group)?"Direct WLAN only":"Check the AP name, group and online status");
         row->setForeground(3,QColor(ap.up?"#abdfc0":"#ffbf9a"));
     }
+    // Only omit the column when the group selector already identifies every row.
+    const bool commonGroup = groups.size()==1 && groups.contains(src) && !src.isEmpty();
+    table->setColumnHidden(2,commonGroup);
+    table->header()->setSectionResizeMode(1,commonGroup ? QHeaderView::Stretch : QHeaderView::Interactive);
+    if (!commonGroup) table->setColumnWidth(1,138);
     QString hint;
     if (groups.size()>1) hint="Multiple groups. Select one at a time.";
     else if (groups.isEmpty() && !roomSearch.isEmpty()) hint="No matching APs.";
@@ -962,7 +976,7 @@ void RoomPanel::preview() {
             if (i<2 || p.operations.at(i-1).trimmed().isEmpty())
                 format.setFontWeight(QFont::Bold);
             if (line=="Each checked AP reboots and temporarily loses service." || line=="Each listed AP reboots and temporarily loses service.")
-                format.setForeground(QColor("#f3cd86"));
+                format.setForeground(QColor("#acdfff"));
             cursor.insertText(line,format);
         }
     } else {
@@ -1110,6 +1124,7 @@ void RoomPanel::startOperation(const Session &login,bool write,Request r) {
     emptyState->setEnabled(false);
     emptyDetails->setStyleSheet({});
     quickActions->setEnabled(false);
+    actionBar->setEnabled(false);
     read->setEnabled(false); refreshButton->setEnabled(false); orders->setEnabled(false); editor->setEnabled(false);
     emptyTitle->setText("Reading Wynn Towers inventory…");
     emptyDetails->hide();
