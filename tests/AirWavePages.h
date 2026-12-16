@@ -11,12 +11,15 @@ struct AirWavePages {
             url.port()==-1 && url.userInfo().isEmpty();
     }
     bool single=QCoreApplication::arguments().contains("--single-report");
+    bool existing=QCoreApplication::arguments().contains("--existing-report");
     QTimeZone zone{"America/Los_Angeles"};
     QDate today=QDateTime::currentDateTimeUtc().toTimeZone(zone).date();
     int submissions=0, reads=0, details=0, downloads=0;
 
-    void serve(const QString &method,const QString &path,int &code,QByteArray &data,QString &headers) {
-        const auto now=QDateTime::currentDateTimeUtc().toTimeZone(zone);
+    void serve(const QString &method,const QUrl &url,int &code,QByteArray &data,QString &headers) {
+        const auto path=url.path();
+        const auto now=QDateTime::currentDateTimeUtc().toTimeZone(zone)
+            .addSecs(existing ? -86400 : single ? -7200 : 7200);
         auto midnight=[&](QDate day) {
             const auto dt=day.startOfDay(zone);
             return day.toString("M/d/yyyy").toUtf8()+" 12:00 AM "+(dt.isDaylightTime()?"PDT":"PST");
@@ -29,7 +32,7 @@ struct AirWavePages {
         headers="Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store";
         data="<!doctype html><body><header>Log out operator</header><nav>Reports "
              "<a href='/reports_list'>Generated</a><a href='/definitions'>Definitions</a></nav>";
-        if (method=="POST" && path=="/run" && ++submissions==1) {
+        if (method=="POST" && path=="/run" && ++submissions==1 && !existing) {
             code=303;
             headers="Location: https://stations.invalid/reports_list\r\nCache-Control: no-store";
             data.clear();
@@ -47,26 +50,27 @@ struct AirWavePages {
                 .replace("/*TITLE*/",single?"Group A":"Group A, Second & third")
                 .replace("/*START*/",today.addDays(-1).toString("MM/dd/yyyy").toUtf8())
                 .replace("/*END*/",today.toString("MM/dd/yyyy").toUtf8());
-        } else if (path=="/reports_list" && submissions==1) {
+        } else if (path=="/reports_list" && submissions==(existing?0:1)) {
             ++reads;
-            data+="<h3>Generated reports:</h3><table><tr><th>Generation Time &#9660;</th>"
+            data+="<h3>Generated reports:</h3><table><tr><th></th><th>Generation Time &#9660;</th>"
                 "<th>Title<br><input placeholder='Search'></th><th>Type</th><th>Subject</th><th>User</th>"
                 "<th>Report Start</th><th>Report End</th></tr>";
-            auto row=[&](QByteArray time,QByteArray link,QByteArray user) {
-                data+="<tr><td>"+time+"</td><td>"+link+"</td><td>Custom</td><td>"+subject+
+            auto row=[&](QByteArray id,QByteArray time,QByteArray link,QByteArray user) {
+                data+="<tr><td><input type=checkbox value='"+id+"'></td><td>"+time+"</td><td>"+link+"</td><td>Custom</td><td>"+subject+
                     "</td><td>"+user+"</td><td>"+start+"</td><td>"+end+"</td></tr>";
             };
             const QByteArray wrong="<a href='/wrong'>"+title+"</a>";
-            row(stamp,wrong,"other");
-            row("01/01/2020 12:00 AM PST",wrong,"operator");
-            if (reads==1) row("Pending",title,"operator");
-            else row(stamp,"<a href='/detail'>"+title+"</a>","operator");
+            row("401",stamp,wrong,"other");
+            row("402","01/01/2020 12:00 AM PST",wrong,"operator");
+            if (!existing && reads>1) row("403",stamp,wrong,"operator");
+            if (!url.hasQuery() || (!existing && reads<3)) row("404","Pending",title,"operator");
+            else row("404",stamp,"<a href='/detail' target='_blank'>"+title+"</a>","operator");
             data+="</table>";
             if (single) data.replace("Generation Time &#9660;","Generated Time");
-        } else if (path=="/detail" && reads>=2 && ++details==1) {
+        } else if (path=="/detail" && reads>=(existing?1:3) && ++details==1) {
             data+="<h2>"+title+" for "+subject+"</h2>"+start+" to "+end+
                 "<br>Generated on "+stamp+"<br><a href='/pdf' target='_blank'>PDF export</a>";
-        } else if (path=="/pdf" && details==1 && submissions==1 && ++downloads==1) {
+        } else if (path=="/pdf" && details==1 && submissions==(existing?0:1) && ++downloads==1) {
             headers="Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf";
             data.clear();
             QBuffer buffer(&data);

@@ -32,13 +32,13 @@
     const watching = command === "watch" || command === "refresh" || command === "export";
     const pdf = single(links.filter(el => /^PDF export$/i.test(name(el))));
     const normalize = s => (s || "").replace(/\s+/g," ").trim();
-    const dates = s => Array.from(s.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d\d)\s*(AM|PM)?\s*(PST|PDT)?/gi),
+    const dates = s => Array.from(s.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})[,\s]+(\d{1,2}):(\d\d)(?::\d\d)?\s*(AM|PM)?\s*\(?(PST|PDT)?/gi),
         ([,m,d,y,h,min,period,zone]) => {
             const hour = period ? +h%12 + (period.toUpperCase()==="PM" ? 12 : 0) : +h;
             const day = [m,d,y].map(n=>n.padStart(2,"0")).join("/");
             const wall = day+" "+String(hour).padStart(2,"0")+":"+min;
             const utc = zone ? Date.UTC(+y,+m-1,+d,hour+(zone.toUpperCase()==="PST"?8:7),+min) : 0;
-            return {wall,utc};
+            return {wall,utc,order:utc || Date.UTC(+y,+m-1,+d,hour,+min)};
         });
     const recent = stamp => stamp && stamp.utc && stamp.utc >= request.since && stamp.utc <= Date.now()+60000;
     const interval = stamps => stamps.length>=2 && stamps[0].wall===request.start && stamps[1].wall===request.end;
@@ -56,8 +56,10 @@
         const headings = all("h1,h2,h3,h4,[role=heading]").filter(shown);
         const titled = headings.some(el=>matchesTitle(text(el))) ||
             words.split(/\r?\n/).some(line=>matchesTitle(normalize(line)));
-        if (!title || !titled || parts.length!==2 ||
-            !interval(dates(parts[0]).slice(-2)) || !recent(dates(parts[1])[0])) return stop("different");
+        const completed = parts.length===2 && dates(parts[1])[0];
+        const sameRun = request.completed ? completed && completed.wall===request.completed.wall &&
+            (!request.completed.utc || !completed.utc || completed.utc===request.completed.utc) : recent(completed);
+        if (!title || !titled || !sameRun || !interval(dates(parts[0]).slice(-2))) return stop("different");
         if (command!=="export") return state("matched");
         // Ask WebView2 to download the official PDF even for an inline link.
         if (pdf.matches("a[href]") && !offline && !pdf.href.startsWith("javascript:")) {
@@ -70,15 +72,16 @@
     }
     if (command==="export") return stop("different");
     const preparing = command === "prepare";
-    const generated = /Generated reports\s*:/i.test(words) && /Generat(?:ion|ed)\s+Time/i.test(words);
+    const onList = location.pathname==="/reports_list";
+    const generated = (onList || /Generated reports\b/i.test(words)) && /Generat(?:ion|ed)\s+Time/i.test(words);
     const definitionsPage = /Report definitions\s*:/i.test(words) && /New Report Definition/i.test(words);
     const form = button("Add and Run") && /Report Definition/i.test(words);
-    // The SSID is also the title. Require a fresh Custom run by this operator
-    // with the same subject and interval. Never guess between duplicate rows.
-    // Refresh the list with a GET. Reloading the submission could repeat a POST.
+    // Correlate a pending row by its server ID when available. Otherwise
+    // require a fresh timestamp, unless the operator asked for an existing run.
     if (watching) {
         if (!request.title || !request.start || !request.end || !request.since || !request.ssids?.length)
             return stop("different");
+        let progress="searching", pendingId=request.pendingId;
         if (generated) {
             // AMP lets users reorder columns. Ignore sort indicators, and
             // require one unambiguous visible table with every matching key.
@@ -95,43 +98,83 @@
             const header=single(candidates);
             if (!header) return stop("list");
             const cell=(row,key)=>row.cells[header.cols.indexOf(key)];
-            const operator = normalize(words).match(/\bLog out\s+(\S+)/i)?.[1];
+            const operator = normalize(words).match(/\bLog\s*out\s+(\S+)/i)?.[1];
             if (!operator) return stop("list");
-            const rows = Array.from(header.row.closest("table").rows).filter(row => {
+            const tableRows = Array.from(header.row.closest("table").rows);
+            const reportId = row => {
+                const box = single(all("input[type=checkbox][value]",row));
+                const id = row.getAttribute("data-report-id") || box?.getAttribute("data-report-id") ||
+                    box?.getAttribute("value");
+                return id && /^(?:[1-9]\d{0,18}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(id) ? id : "";
+            };
+            const rows = tableRows.filter(row => {
                 if (!shown(row) || text(cell(row,"title"))!==normalize(request.title) ||
-                    text(cell(row,"type"))!=="Custom") return false;
+                    !/^custom$/i.test(text(cell(row,"type")))) return false;
                 const owner=text(cell(row,"user"));
                 if (owner!==operator) return false;
-                const subject=text(cell(row,"subject"));
+                const subject=text(cell(row,"subject")).replace(/^(SSIDs?)\s*:\s*/i,"$1 ");
                 if (request.ssids.length===1 ? subject!=="SSID "+normalize(request.ssids[0]) :
                     !/^\(Multiple(?:\.{3}|…)?\)$/i.test(subject) &&
                     subject!=="SSIDs "+normalize(request.title) && subject!=="SSID "+normalize(request.title)) return false;
-                const stamp=text(cell(row,"generation time"));
-                return interval(dates(text(cell(row,"report start"))+" "+text(cell(row,"report end")))) &&
-                    (/^(pending|running|queued|processing)/i.test(stamp) || recent(dates(stamp)[0]));
+                return interval(dates(text(cell(row,"report start"))+" "+text(cell(row,"report end"))));
+            }).map(row => {
+                const value=text(cell(row,"generation time"));
+                return {row,id:reportId(row),stamp:dates(value)[0],pending:/^(pending|running|queued|processing)/i.test(value)};
             });
-            if (rows.length>1) return stop("different");
-            const row=rows[0];
-            if (row && recent(dates(text(cell(row,"generation time")))[0])) {
-                const link = single(all("a",cell(row,"title")).filter(a => shown(a) && text(a) === normalize(request.title)));
-                if (!link || !link.href || (!offline && new URL(link.href).origin !== location.origin))
-                    return stop("different");
-                link.click();
-                return state("opening");
+            const pending=rows.filter(r=>r.pending);
+            if (!pendingId && pending.length>1) return stop("different");
+            if (!pendingId && pending.length===1) {
+                const id=pending[0].id;
+                if (id && tableRows.filter(row=>reportId(row)===id).length===1) pendingId=id;
+            }
+            let ready=rows.filter(r=>!r.pending && r.stamp);
+            if (pendingId) {
+                ready=ready.filter(r=>r.id===pendingId);
+                if (rows.filter(r=>r.id===pendingId).length>1) return stop("different");
+            } else if (pending.length) ready=[];
+            else if (request.existing) {
+                const latest=Math.max(...ready.map(r=>r.stamp.order));
+                ready=ready.filter(r=>r.stamp.order===latest);
+            } else ready=ready.filter(r=>recent(r.stamp));
+            if (ready.length>1) return stop("different");
+            if (ready.length===1) {
+                const {row,stamp}=ready[0];
+                const link=single(all('a,button[type=button],[role=link]',cell(row,"title")).filter(a =>
+                    shown(a) && text(a)===normalize(request.title) && a.getAttribute("aria-disabled")!=="true" &&
+                    !a.matches(":disabled")));
+                const canOpen = link?.href ? offline || new URL(link.href).origin===location.origin :
+                    link && (link.onclick || link.matches('button[type=button],[role=link]'));
+                if (canOpen) {
+                    // Return the exact generation minute to Qt before clicking.
+                    // Navigation may invalidate the script completion callback.
+                    if (!request.completed) return state("ready",{completed:stamp,pendingId});
+                    if (request.completed.order!==stamp.order || link.dataset.acsOpened) return stop("different");
+                    link.dataset.acsOpened="true";
+                    link.removeAttribute("target");
+                    link.click();
+                    return state("opening");
+                }
+                progress="link";
+            } else if (pending.length) progress="pending";
+            else if (rows.length) progress="time";
+            else if (request.existing) progress="missing";
+            if (pendingId && !request.pendingId) {
+                return state("waiting",{progress,pendingId});
             }
         }
-        if ((generated || definitionsPage) && command === "refresh") {
+        if ((generated || onList || definitionsPage) && command === "refresh") {
             const list = button("Generated") || button("Generated Reports");
             if (offline) { if (list) list.click(); }
             else {
                 if (location.pathname !== "/reports_list" && (!list?.href ||
                     new URL(list.href).origin !== location.origin ||
                     new URL(list.href).pathname !== "/reports_list")) return stop("list");
-                location.assign(location.origin + "/reports_list");
+                // A fresh GET avoids a cached Pending page without replaying Add and Run.
+                location.replace(location.origin + "/reports_list?_=" + Date.now());
             }
         }
         if (form && command === "refresh") return stop("unsure");
-        return state("waiting");
+        return state("waiting",{progress});
     }
     if ((command === "fill" || command === "submit") && !form) return stop("changed");
     const follow = (el, step) => {

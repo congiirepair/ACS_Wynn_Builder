@@ -100,6 +100,8 @@ int main(int argc,char **argv) {
                 auto *end=picker->findChild<QDateEdit*>("reportEnd");
                 auto *list=picker->findChild<QListWidget*>("reportSsids");
                 auto *fill=picker->findChild<QPushButton*>("fillReport");
+                auto *open=picker->findChild<QPushButton*>("openExistingReport");
+                if (!open || open->isEnabled()) { picker->reject(); return; }
                 if (!start || !end || !start->calendarPopup() || !end->calendarPopup() || !list || !fill || fill->isEnabled() || list->count()!=3) {
                     picker->reject();
                     return;
@@ -108,7 +110,7 @@ int main(int argc,char **argv) {
                 if (fill->text()!="Generate Report" || !fill->isEnabled()) { picker->reject(); return; }
                 auto validEnd=end->date();
                 end->setDate(start->date());
-                if (fill->isEnabled()) { picker->reject(); return; }
+                if (fill->isEnabled() || open->isEnabled()) { picker->reject(); return; }
                 end->setDate(validEnd);
                 for (auto *field:picker->findChildren<QLineEdit*>())
                     if (field->placeholderText()=="Search SSIDs") field->setText("second");
@@ -118,7 +120,8 @@ int main(int argc,char **argv) {
                 }
                 if (!singleReport) list->item(2)->setCheckState(Qt::Checked);
                 filled=true;
-                fill->click();
+                if (app.arguments().contains("--existing-report")) open->click();
+                else fill->click();
                 return;
             }
             if (status && status->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
@@ -137,7 +140,9 @@ int main(int argc,char **argv) {
         });
         reports->click();
         CHECK(retried && denied && attempts==2 && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
-        if (app.arguments().contains("--paged-report"))
+        if (app.arguments().contains("--existing-report"))
+            puts("PASS existing report to PDF with zero submissions.");
+        else if (app.arguments().contains("--paged-report"))
             puts(singleReport ? "PASS single SSID, formatted midnight, redirect, pending row and downloaded PDF." :
                 "PASS combined SSIDs, redirect, sorted pending list and downloaded PDF.");
         else puts(singleReport ? "PASS single SSID, separate columns, preserved Client Count, matching PDF." :

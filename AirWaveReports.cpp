@@ -174,6 +174,12 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     feedback->setTextFormat(Qt::PlainText);
     layout->addWidget(feedback);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *open = buttons->addButton("Open existing",QDialogButtonBox::ActionRole);
+    open->setToolTip("Open the latest matching report for these SSIDs and dates without running another report.");
+    open->setObjectName("openExistingReport");
+    open->setAutoDefault(false);
+    bool existing=false;
+    QObject::connect(open,&QPushButton::clicked,&dialog,[&] { existing=true; dialog.accept(); });
     auto *fill = buttons->addButton("Generate Report",QDialogButtonBox::AcceptRole);
     fill->setAutoDefault(false);
     fill->setDefault(false);
@@ -195,6 +201,7 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
             QString("%1 selected · %2").arg(names.size()).arg(feedback->fontMetrics().elidedText(
                 title, Qt::ElideRight, dialog.width()-145)));
         fill->setEnabled(valid && !title.trimmed().isEmpty() && !selected.isEmpty());
+        open->setEnabled(fill->isEnabled());
     };
     QObject::connect(search,&QLineEdit::textChanged,&dialog,[list](const QString &query) {
         for (int i=0;i<list->count();++i)
@@ -207,7 +214,7 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     validate();
     if (dialog.exec()!=QDialog::Accepted || !fill->isEnabled()) return {};
-    return {{"title",title},{"ssids",selected},
+    return {{"title",title},{"ssids",selected},{"existing",existing},
             {"start",start->date().toString("MM/dd/yyyy")+" 00:00"},
             {"end",end->date().toString("MM/dd/yyyy")+" 00:00"}};
 }
@@ -235,6 +242,7 @@ class ReportWindow final : public QDialog {
     QUrl navigation;
     bool initialized = false;
     int generation = 0;
+    int reportRun = 0;
     int steps = 0;
     enum class Mode { SignIn, SigningIn, Prepare, Fill, Track, Preview, Idle };
     Mode mode = Mode::SignIn;
@@ -273,6 +281,35 @@ class ReportWindow final : public QDialog {
         QTimer::singleShot(ms,this,[this,current,command]{
             if (current==generation) run(command);
         });
+    }
+
+    void trackReport() {
+        reportTitle=draft["title"].toString();
+        tracking=draft;
+        tracking["since"]=QDateTime::currentMSecsSinceEpoch()/60000*60000;
+        mode=Mode::Track;
+        exporting=false;
+        elapsed.start();
+        QTimer::singleShot(300000,this,[this,id=++reportRun] {
+            if (mode==Mode::Track && id==reportRun) manual("timeout");
+        });
+        if (tracking["existing"].toBool()) {
+            draft={};
+            busy("Finding existing report…");
+            auto list=stationsHome().resolved(QUrl("/reports_list"));
+#ifdef ACS_FORM_CHECKS
+            if (!AirWavePages::enabled()) return manual("list");
+            list=QUrl("https://stations.invalid/reports_list");
+#elif defined(ACS_QA_BUILD)
+            return manual("list");
+#endif
+            list.setQuery("_="+QString::number(QDateTime::currentMSecsSinceEpoch()));
+            if (FAILED(browser->Navigate(list.toString().toStdWString().c_str()))) manual("list");
+            return;
+        }
+        busy("Submitting report…");
+        run("submit");
+        draft={};
     }
 
     void resetActions() {
@@ -327,7 +364,11 @@ class ReportWindow final : public QDialog {
             {"landing","AirWave didn’t open the Reports menu after sign-in."}
         };
         if (pending) {
-            status->setText(QString("Couldn’t confirm the PDF for “%1”. Check Generated before submitting again.").arg(reportTitle));
+            if (tracking["existing"].toBool())
+                status->setText("Couldn’t verify a matching existing report. No report was submitted.");
+            else
+                status->setText("Couldn’t verify the PDF. Use Open existing with the same SSIDs and dates before submitting again.");
+            prepare->show();
         } else {
             // Keep the selectable summary limited to known checks. No values,
             // site text, SSIDs or credentials are included.
@@ -398,6 +439,13 @@ class ReportWindow final : public QDialog {
             return;
         }
         if (mode==Mode::Track) {
+            if (!result["pendingId"].toString().isEmpty()) tracking["pendingId"]=result["pendingId"];
+            if (page=="ready" && !tracking.contains("completed") && result["completed"].isObject()) {
+                tracking["completed"]=result["completed"];
+                busy("Opening report…");
+                run("watch");
+                return;
+            }
             if (page=="matched" && !exporting) {
                 exporting=true;
                 busy("Requesting PDF…");
@@ -412,7 +460,14 @@ class ReportWindow final : public QDialog {
             }
             if ((page!="waiting" && page!="opening") || elapsed.elapsed()>=300000)
                 return manual("unsure");
-            busy(page=="opening" ? "Opening report…" : "Waiting for AirWave…");
+            const auto progressKey=result["progress"].toString();
+            if (tracking["existing"].toBool() && progressKey=="missing" && elapsed.elapsed()>=10000)
+                return manual("list");
+            if (page=="opening") busy("Opening report…");
+            else if (progressKey=="pending") busy("Report pending…");
+            else if (progressKey=="link") busy("Waiting for the report link…");
+            else if (progressKey=="time") busy("Checking report generation time…");
+            else busy("Looking for the matching report…");
             status->setText(reportTitle);
             later(page=="opening" ? "watch" : "refresh",page=="opening" ? 1000 : 5000);
             return;
@@ -478,6 +533,7 @@ class ReportWindow final : public QDialog {
                     status->setText("Report canceled");
                     return;
                 }
+                if (draft["existing"].toBool()) return trackReport();
                 mode=Mode::Fill;
                 busy("Checking SSIDs and dates…");
                 run("fill");
@@ -489,17 +545,7 @@ class ReportWindow final : public QDialog {
             QTimer::singleShot(650,this,[this,current] {
                 if (current!=generation || mode!=Mode::Fill || draft.isEmpty()) return;
                 // Switch to read-only tracking before the click can navigate.
-                reportTitle=draft["title"].toString();
-                tracking=draft;
-                tracking["since"]=QDateTime::currentMSecsSinceEpoch()/60000*60000;
-                mode=Mode::Track;
-                QTimer::singleShot(300000,this,[this,runId=tracking["since"].toInteger()]{
-                    if (mode==Mode::Track && tracking["since"].toInteger()==runId) manual("timeout");
-                });
-                elapsed.start();
-                busy("Submitting report…");
-                run("submit");
-                draft={};
+                trackReport();
             });
             return;
         }
@@ -973,7 +1019,7 @@ class ReportWindow final : public QDialog {
                 QByteArray html="<html><body>Offline response</body></html>";
                 QString headers=code==303 ? "Location: https://stations.invalid/index.html" : "Content-Type: text/html";
                 if (!post && attempts==2 && AirWavePages::accepts(url))
-                    pages.serve(method,url.path(),code,html,headers);
+                    pages.serve(method,url,code,html,headers);
                 ComPtr<IStream> payload;
                 payload.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.constData()),UINT(html.size())));
                 if (FAILED(env->CreateWebResourceResponse(payload.Get(),code,L"Fixture",headers.toStdWString().c_str(),&res))) return E_FAIL;

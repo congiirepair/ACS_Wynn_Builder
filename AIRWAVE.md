@@ -8,7 +8,13 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 2. The app selects **Report Restrictions → SSID → Use selected SSIDs**. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
 3. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
 4. Click **Generate Report** once. The app rechecks **Client Count**, **Usage by SSID**, the SSID filter, selected networks and dates. It checks that scheduling, email and automatic export are off before using AirWave's **Add and Run**, which saves a report definition on the server.
-5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. If the session is interrupted or the result is ambiguous, check the AirWave Generated list before trying again. Closing the window does not cancel an already submitted report.
+5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. Closing the window does not cancel an already submitted report.
+
+## Open a finished report
+
+If AirWave already has a completed report, select the same SSIDs and midnight dates and click **Open existing**. This searches the Generated list for the newest matching Custom report under your signed-in account. It skips Add and Run entirely. It needs the same report title, subject and dates, and stops if two latest matches have the same generation time. Only results on the loaded page are considered.
+
+For a new run, the app remembers a unique report ID from a matching Pending row when available. The same row can become clickable even when the laptop and AirWave clocks disagree. Without a reliable ID the app still checks freshness. The detail page must match the title, date range and generation minute of the selected row before PDF export.
 
 The [AirWave 8.2.15.2 report API](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/API%20Guide/API%20Guide.htm) retrieves XML for the most recent run of a saved definition. The app uses the hidden web session for a new definition and the official PDF export. It refreshes [Generated reports](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/AWUserGuide/Chapter8_Reports/Viewing_Generated_Report.htm) with GET requests while the report is pending. It never retries Add and Run. The list must show the generation time, title, type, subject, user, report start and report end. These columns can be reordered.
 
@@ -40,13 +46,14 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-Run all four browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
+Run all five browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
 
 | Arguments to TowersChecks | Coverage |
 | --- | --- |
 | `--airwave-smoke` | Combined SSIDs, collapsed tree, delayed widget updates, mouse drag and PDF preview |
 | `--airwave-smoke --single-report` | Independent columns, preselected widget, radio filter and PDF preview |
-| `--airwave-smoke --paged-report` | Separate pages, combined SSIDs, form POST, redirect, sorted pending list, refresh, detail and PDF attachment |
-| `--airwave-smoke --paged-report --single-report` | Same separate pages with a single SSID, reformatted midnight and alternate generation heading |
+| `--airwave-smoke --paged-report` | Separate pages, combined SSIDs, form POST, redirect, stale Pending page, two-hour clock lead, competing report and PDF attachment |
+| `--airwave-smoke --paged-report --single-report` | Same separate pages with a single SSID, reformatted midnight, two-hour clock lag and alternate generation heading |
+| `--airwave-smoke --paged-report --single-report --existing-report` | An older matching report opens as a PDF with zero Add and Run submissions |
 
 The paged checks use the reserved `stations.invalid` host in the checks build only. They reject a duplicate submission, a second export, a stale result and another user's result. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
