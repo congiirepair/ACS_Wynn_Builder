@@ -1,4 +1,5 @@
 #include "AirWaveReports.h"
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDateTimeEdit>
 #include <QDialogButtonBox>
@@ -26,6 +27,65 @@ namespace AirWave {
 namespace {
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+
+// SHA-256 of the exact DER leaf supplied for Stations. This does not confer
+// trust on its public key, issuer, or any other certificates it signs.
+constexpr char stationsFingerprint[] =
+    "5264cd89a468e1309f3b6a325f6681c845bc605a1caf2aaa3884ec2a1b228be2";
+
+QByteArray leafFingerprint(QByteArray pem) {
+    pem = pem.trimmed();
+    const QByteArray begin = "-----BEGIN CERTIFICATE-----";
+    const QByteArray end = "-----END CERTIFICATE-----";
+    if (!pem.startsWith(begin) || !pem.endsWith(end)) return {};
+    pem = pem.mid(begin.size(),pem.size()-begin.size()-end.size());
+    pem.replace("\r","").replace("\n","");
+    const auto der = QByteArray::fromBase64(pem,QByteArray::AbortOnBase64DecodingErrors);
+    if (der.isEmpty()) return {};
+    return QCryptographicHash::hash(der,QCryptographicHash::Sha256).toHex();
+}
+
+bool matchesStations(const QUrl &url, COREWEBVIEW2_WEB_ERROR_STATUS reason,
+                     const QByteArray &fingerprint, qint64 now) {
+    // This particular self-signed certificate lacks a DNS subjectAltName.
+    // Its fixed validity interval is bound to the digest, independent of the
+    // first error returned by WebView2.
+    return allowed(url) && (reason == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID ||
+                            reason == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT)
+        && fingerprint == stationsFingerprint
+        && now >= QDateTime::fromString("2023-10-25T18:50:13Z",Qt::ISODate).toSecsSinceEpoch()
+        && now < QDateTime::fromString("2028-10-25T18:50:13Z",Qt::ISODate).toSecsSinceEpoch();
+}
+
+bool verifiedException(ICoreWebView2ServerCertificateErrorDetectedEventArgs *args,
+                       const QUrl &url, COREWEBVIEW2_WEB_ERROR_STATUS reason) {
+    ComPtr<ICoreWebView2Certificate> leaf;
+    LPWSTR pem = nullptr;
+    if (FAILED(args->get_ServerCertificate(&leaf)) || !leaf || FAILED(leaf->ToPemEncoding(&pem)))
+        return false;
+    const auto hash = leafFingerprint(QString::fromWCharArray(pem).toLatin1());
+    CoTaskMemFree(pem);
+    return matchesStations(url,reason,hash,QDateTime::currentSecsSinceEpoch());
+}
+
+// Keep the WebView2 status available even when the native error page is off.
+// Status 5 covers several validation failures, including untrusted issuers.
+QString certificateProblem(COREWEBVIEW2_WEB_ERROR_STATUS code) {
+    switch (code) {
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT:
+        return "The certificate name doesn’t match the Stations address.";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED:
+        return "The certificate has expired. Check the laptop date and time.";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS:
+        return "The client certificate on this device could not be validated.";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED:
+        return "The server certificate has been revoked.";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID:
+        return "WebView2 could not validate the server certificate.";
+    default:
+        return {};
+    }
+}
 
 template<class Request>
 QUrl requestUrl(Request *request) {
@@ -120,10 +180,14 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
 class ReportWindow final : public QDialog {
     QWidget *host;
     QLabel *status;
-    QPushButton *back, *print, *retry;
+    QPushButton *back, *print, *retry, *proceed;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_16> browser;
     bool blocked = false;
+    bool certificateBlocked = false;
+    bool confirmed = false;
+    bool pinMatched = false;
+    QUrl navigation;
     bool initialized = false;
     QPushButton *prepare, *pdf;
     int generation = 0;
@@ -134,6 +198,8 @@ class ReportWindow final : public QDialog {
 
     void resetActions() {
         ++generation;
+        proceed->hide();
+        pinMatched=false;
         prepare->hide();
         print->hide();
         pdf->hide();
@@ -298,6 +364,7 @@ class ReportWindow final : public QDialog {
     }
     void openHome() {
         resetActions();
+        certificateBlocked=false;
         guiding=false;
         draft={};
         retry->hide();
@@ -323,6 +390,34 @@ class ReportWindow final : public QDialog {
         print->setEnabled(false);
         retry->show();
     }
+    void certificateError(COREWEBVIEW2_WEB_ERROR_STATUS reason) {
+        resetActions();
+        blocked = certificateBlocked = true;
+        guiding = false;
+        draft = {};
+        controller->put_IsVisible(FALSE);
+        back->setEnabled(false);
+        status->setText(QString("%1 Share WebView2 code %2 and the site name with IT. Retry after correction.")
+            .arg(certificateProblem(reason)).arg(int(reason)));
+        retry->show();
+    }
+    void offerContinue() {
+        pinMatched=true;
+        retry->hide();
+        status->setText("Self-signed certificate matches the Stations fingerprint. Continue for this window?");
+        proceed->show();
+    }
+    void clearSessionDecisions() {
+        const QPointer<ReportWindow> self(this);
+        auto cleared=Callback<ICoreWebView2ClearServerCertificateErrorActionsCompletedHandler>(
+            [self](HRESULT hr) -> HRESULT {
+                if (!self) return S_OK;
+                if (FAILED(hr)) self->unavailable();
+                else self->openHome();
+                return S_OK;
+            });
+        if (FAILED(browser->ClearServerCertificateErrorActions(cleared.Get()))) unavailable();
+    }
     bool attach(ICoreWebView2Controller *view) {
         controller = view;
         ComPtr<ICoreWebView2> core;
@@ -339,6 +434,35 @@ class ReportWindow final : public QDialog {
 
         const QPointer<ReportWindow> self(this);
         EventRegistrationToken token{};
+        // Cancellation can surface as a generic network failure. Handle the
+        // certificate here regardless of NavigationCompleted event order.
+        // Continue starts a fresh GET and checks the leaf again.
+        auto certificate = Callback<ICoreWebView2ServerCertificateErrorDetectedEventHandler>(
+            [self](ICoreWebView2*,ICoreWebView2ServerCertificateErrorDetectedEventArgs *args) -> HRESULT {
+                COREWEBVIEW2_WEB_ERROR_STATUS reason = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                LPWSTR raw = nullptr;
+                if (!self || FAILED(args->get_ErrorStatus(&reason)) || FAILED(args->get_RequestUri(&raw)))
+                    return args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                const QUrl url(QString::fromWCharArray(raw),QUrl::StrictMode);
+                CoTaskMemFree(raw);
+                const bool match = allowed(url) && verifiedException(args,url,reason);
+                if (!match || !self->confirmed) {
+                    const HRESULT denied = args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                    if (allowed(url) && url.matches(self->navigation,QUrl::RemoveFragment)) {
+                        self->certificateError(reason);
+                        if (match && SUCCEEDED(denied)) self->offerContinue();
+                    }
+                    return denied;
+                }
+                const HRESULT accepted = args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
+                if (SUCCEEDED(accepted) && self->certificateBlocked) {
+                    self->blocked = self->certificateBlocked = false;
+                    self->retry->hide();
+                    self->status->setText("Opening AirWave…");
+                    self->controller->put_IsVisible(TRUE);
+                }
+                return accepted;
+            });
         // WebView2 releases these handlers on controller Close().
         auto starting = Callback<ICoreWebView2NavigationStartingEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
@@ -347,12 +471,13 @@ class ReportWindow final : public QDialog {
 #if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
                 allow = url == QUrl("about:blank") || url.scheme() == "data";
 #endif
-                if (!self || !allow) {
+                if (!self || self->certificateBlocked || !allow) {
                     args->put_Cancel(TRUE);
-                    if (self) self->outsideSite();
+                    if (self && !self->certificateBlocked) self->outsideSite();
                     return S_OK;
                 }
                 self->blocked = false;
+                self->navigation = url;
                 self->resetActions();
                 if (!self->draft.isEmpty()) {
                     self->guiding=false;
@@ -366,7 +491,7 @@ class ReportWindow final : public QDialog {
         auto popup = Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
                 args->put_Handled(TRUE);
-                if (!self) return S_OK;
+                if (!self || self->certificateBlocked) return S_OK;
                 const QUrl url = requestUrl(args);
                 if (!allowed(url)) self->outsideSite();
                 else QTimer::singleShot(0,self,[self,url]{
@@ -380,9 +505,10 @@ class ReportWindow final : public QDialog {
                 BOOL ok = FALSE, history = FALSE;
                 args->get_IsSuccess(&ok);
                 web->get_CanGoBack(&history);
-                self->back->setEnabled(history);
                 if (self->blocked) return S_OK;
+                self->back->setEnabled(history);
                 if (ok) {
+                    self->controller->put_IsVisible(TRUE);
                     self->run(self->guiding ? "prepare" : "inspect");
                 } else {
                     COREWEBVIEW2_WEB_ERROR_STATUS reason = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -391,23 +517,52 @@ class ReportWindow final : public QDialog {
                         self->status->setText("Navigation canceled. Check for an AirWave download.");
                         self->guiding=false;
                         self->run("inspect");
-                    } else if (reason >= COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
-                            && reason <= COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID) {
-                        self->status->setText("AirWave certificate error. Contact IT.");
+                    } else if (!certificateProblem(reason).isEmpty()) {
+                        self->certificateError(reason);
                     } else self->connectionError();
                 }
                 return S_OK;
             });
-        if (FAILED(browser->add_NavigationStarting(starting.Get(),&token)) ||
+        if (FAILED(browser->add_ServerCertificateErrorDetected(certificate.Get(),&token)) ||
+            FAILED(browser->add_NavigationStarting(starting.Get(),&token)) ||
             FAILED(browser->add_NewWindowRequested(popup.Get(),&token)) ||
             FAILED(browser->add_NavigationCompleted(completed.Get(),&token))) return false;
         fit();
         controller->put_IsVisible(TRUE);
 #ifdef ACS_FORM_CHECKS
-        // Exercise the VPN recovery path without sending any network requests.
+        const QUrl stations("https://airwave.coxhn.net/");
+        const auto invalid=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
+        const auto mismatch=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT;
+        const auto during=QDateTime::fromString("2026-12-16T00:00:00Z",Qt::ISODate).toSecsSinceEpoch();
+        const QByteArray pin=stationsFingerprint;
+        if (!matchesStations(stations,invalid,pin,during) ||
+            !matchesStations(stations,mismatch,pin,during) ||
+            matchesStations(stations,invalid,pin,0) ||
+            matchesStations(stations,invalid,pin,1893456000) ||
+            matchesStations(stations,invalid,QByteArray(64,'0'),during) ||
+            matchesStations(stations,invalid,{},during) ||
+            matchesStations(QUrl("https://example.org/"),invalid,pin,during) ||
+            matchesStations(QUrl("https://airwave.coxhn.net:444/"),invalid,pin,during) ||
+            matchesStations(QUrl("http://airwave.coxhn.net/"),invalid,pin,during) ||
+            !leafFingerprint("-----BEGIN CERTIFICATE-----\n?\n-----END CERTIFICATE-----").isEmpty())
+            return false;
+        // Exercise each blocked state locally before the offline report fixture.
+        for (const auto failure : {COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID}) {
+            certificateError(failure);
+            if (matchesStations(stations,failure,pin,during) != (failure==invalid || failure==mismatch))
+                return false;
+            if (!certificateBlocked || !retry->isVisible() || prepare->isVisible() ||
+                proceed->isVisible() || pdf->isVisible() || print->isVisible() || certificateProblem(failure).isEmpty() ||
+                !status->text().contains(QString("code %1 ").arg(int(failure)))) return false;
+        }
+        certificateBlocked = blocked = false;
         connectionError();
 #else
-        openHome();
+        clearSessionDecisions();
 #endif
         return true;
     }
@@ -436,6 +591,7 @@ public:
         bar->addWidget(site);
         status = new QLabel("Opening AirWave…");
         status->setObjectName("reportStatus");
+        status->setTextInteractionFlags(Qt::TextSelectableByMouse);
         status->setWordWrap(true);
         status->setAlignment(Qt::AlignCenter);
         bar->addWidget(status,1);
@@ -443,7 +599,21 @@ public:
         retry->setObjectName("airWaveRetry");
         retry->hide();
         // Always start again at the sign-in page. Never replay a report submission.
-        connect(retry,&QPushButton::clicked,this,[this] { if (browser) openHome(); });
+        connect(retry,&QPushButton::clicked,this,[this] {
+            if (!browser) return;
+            confirmed=false;
+            retry->hide();
+            clearSessionDecisions();
+        });
+        proceed = button("Continue");
+        proceed->setObjectName("airWaveContinue");
+        proceed->setToolTip("Stations certificate SHA-256\n" +
+            QString::fromLatin1(QByteArray::fromHex(stationsFingerprint).toHex(':').toUpper()));
+        connect(proceed,&QPushButton::clicked,this,[this] {
+            if (!browser || !certificateBlocked || !pinMatched) return;
+            confirmed=true;
+            openHome();
+        });
         prepare = button("Prepare report");
         prepare->setObjectName("airWavePrepare");
         connect(prepare,&QPushButton::clicked,this,[this] {
@@ -478,6 +648,11 @@ public:
         });
     }
     ~ReportWindow() override {
+        if (browser && confirmed) {
+            auto done=Callback<ICoreWebView2ClearServerCertificateErrorActionsCompletedHandler>(
+                [](HRESULT) -> HRESULT { return S_OK; });
+            browser->ClearServerCertificateErrorActions(done.Get());
+        }
         if (controller) controller->Close();
         browser.Reset();
         controller.Reset();

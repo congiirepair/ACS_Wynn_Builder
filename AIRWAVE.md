@@ -10,6 +10,14 @@ The optional Windows build opens Stations AMP 8.2.15.2 in a private WebView2 win
 4. Review the selected networks and both widgets. Verify any restrictions and the visibility setting. Leave scheduling, email and automatic export off for a one-time report. Click **Add and Run** once in AirWave to save and run the definition. The assistant never submits it. If the connection drops after submission, check **Generated** before trying again.
 5. Under **Reports → Generated**, wait for the pending entry to finish. Open the appropriate report by title. Verify the title, subject, interval and results. **PDF export** and **Print report** activate the matching AirWave links on the detail page. If the shortcuts are unavailable, use AirWave's own controls. The assistant never picks the newest row automatically or emails a report.
 
+## Certificate warnings
+
+On the company VPN, open **Stations Casinos → AirWave Reports**. If **Continue** appears, the self-signed certificate matches the copy provided for Stations. Hover over **Continue** to see its SHA-256 fingerprint. Compare it with a known, trusted copy before signing in. If you are unsure, close the window.
+
+**Continue** reopens the Stations home page for this window. It does not resubmit a report or install a Windows certificate. The exception is limited to the exact certificate at `https://airwave.coxhn.net:443` during its validity period. A replacement self-signed certificate requires a new review. Close and reopen Reports to start a fresh session.
+
+If the window shows a certificate error without **Continue**, check the laptop clock and VPN. WebView2 codes 1 through 5 indicate a name mismatch, expired certificate, client certificate issue, revoked certificate or other validation failure, respectively. Code 5 alone does not identify the underlying cause. Share only the site name and error code with support. **Retry** opens the Stations home page.
+
 ## Build and verification
 
 Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the existing x64 qmake command. The WebView2 loader is statically linked. Include the SDK's LICENSE.txt and NOTICE.txt with any distributed build. Technicians need the WebView2 Runtime.
