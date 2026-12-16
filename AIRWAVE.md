@@ -14,7 +14,13 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 
 The app opens Network Usage and checks Selected Options after each [AirWave widget selection](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/AWUserGuide/Chapter8_Reports/Defining_Reports.htm). It tries a double-click first and falls back to dragging the missing item within the hidden report view. It checks both widgets again before submission. Unexpected, missing or duplicate widgets stop the run.
 
-If setup stops, share only the short W code and message. W1–W3 identify the headings, lists and Network Usage branch. W4–W6 identify missing or ambiguous choices. W7–W10 cover drag targets and input. W11–W12 indicate an unexpected or changed selection.
+## SSID checklist
+
+The picker shows individual networks. AirWave's leading **Select All** or **All SSIDs** checkbox stays out of the list. The app only clicks individual networks and checks the final selection before **Add and Run**. If AirWave still has all networks selected for a partial request, the app stops.
+
+After widget selection the app checks the checklist, title, dates, scheduling, email and export controls together. It repeats these checks immediately before submission. The initial check never runs a report.
+
+If setup stops, share only the short code and any additional field names in the status line. W1–W12 cover widget selection, F1–F5 identify the SSID filter, and S1–S9 identify checklist problems. Leave out network names, credentials and page contents.
 
 ## Certificate warnings
 

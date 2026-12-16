@@ -280,7 +280,7 @@ class ReportWindow final : public QDialog {
         prepare->hide();
         save->hide();
     }
-    void manual(const QString &reason) {
+    void manual(const QString &reason,const QJsonArray &issues={}) {
         const bool pending=mode==Mode::Track;
         mode=Mode::Idle;
         resetActions();
@@ -306,7 +306,15 @@ class ReportWindow final : public QDialog {
             {"filterAmbiguous","F3 · Found multiple SSID filters in Report Restrictions."},
             {"filterDisabled","F4 · Use selected SSIDs is unavailable for this report."},
             {"filterChanged","F5 · The SSID filter changed. Nothing was submitted."},
-            {"ssids","F6 · Couldn’t verify the Stations SSID list."},
+            {"ssidBoundary","S1 · Couldn’t locate the Usage by SSID fields below the networks."},
+            {"ssidEmpty","S2 · No individual SSID checkboxes appeared."},
+            {"ssidCaption","S3 · A network checkbox had no readable name."},
+            {"ssidDuplicate","S4 · Multiple network checkboxes have the same name."},
+            {"ssidHidden","S5 · A hidden checkbox is selected. Nothing was submitted."},
+            {"ssidBulk","S6 · Couldn’t verify Select All against the individual networks."},
+            {"ssidDisabled","S7 · A network checkbox is disabled."},
+            {"ssidScope","S8 · A checkbox belongs to another form."},
+            {"ssidMismatch","S9 · AirWave changed the selected networks. Nothing was submitted."},
             {"changed","The selection or dates changed. Nothing was submitted."},
             {"delivery","Couldn’t verify scheduling, email and export were off. Nothing was submitted."},
             {"dates","Couldn’t verify the report dates."},
@@ -319,7 +327,24 @@ class ReportWindow final : public QDialog {
         if (pending) {
             status->setText(QString("Couldn’t confirm the PDF for “%1”. Check Generated before submitting again.").arg(reportTitle));
         } else {
-            status->setText(hints.value(reason,"Couldn’t verify the AirWave report page."));
+            // Keep the selectable summary limited to known checks. No values,
+            // site text, SSIDs or credentials are included.
+            static const QMap<QString,QString> fields{
+                {"start","Report Start"},{"end","Report End"},{"title","Title"},
+                {"schedule","Schedule"},{"email","Email Report"},{"export","Export Report"}
+            };
+            QStringList failures;
+            for (const auto &item : issues) {
+                const auto key=item.toString();
+                const auto label=fields.value(key);
+                if (!label.isEmpty()) failures.append(label);
+                else if (key!=reason && key.startsWith("ssid") && hints.contains(key))
+                    failures.append(hints.value(key).section(' ',0,0));
+            }
+            failures.removeDuplicates();
+            auto message=hints.value(reason,"Couldn’t verify the AirWave report page.");
+            if (!failures.isEmpty()) message+="\nCheck "+failures.join(", ")+".";
+            status->setText(message);
             retry->show();
         }
     }
@@ -357,6 +382,7 @@ class ReportWindow final : public QDialog {
     void handleResult(const QJsonObject &result) {
         const auto page = result["page"].toString();
         const auto reason = result["reason"].toString();
+        const auto issues = result["issues"].toArray();
         if (page=="login") {
             if (mode==Mode::Track) return manual("session");
             const bool failed=mode==Mode::SigningIn;
@@ -380,7 +406,7 @@ class ReportWindow final : public QDialog {
             if (page=="manual" && reason!="unsure" && reason!="different" && reason!="list" &&
                 reason!="site" && !reason.isEmpty()) {
                 mode=Mode::Idle;
-                return manual(reason);
+                return manual(reason,issues);
             }
             if ((page!="waiting" && page!="opening") || elapsed.elapsed()>=300000)
                 return manual("unsure");
@@ -407,7 +433,7 @@ class ReportWindow final : public QDialog {
 #ifdef ACS_FORM_CHECKS
             qInfo()<<"Report setup"<<page<<reason<<result["step"].toString();
 #endif
-            if (++steps>45 || elapsed.elapsed()>30000) return manual(reason);
+            if (++steps>45 || elapsed.elapsed()>30000) return manual(reason,issues);
             if (page=="drag") {
                 const auto step=result["step"].toString();
                 if (step!="move:Client Count" && step!="move:Usage by SSID") return manual("widgetTarget");
@@ -433,7 +459,8 @@ class ReportWindow final : public QDialog {
                 return later("prepare",500);
             }
             if (page=="loading" || (page=="manual" &&
-                (reason=="custom" || reason.startsWith("filter") || reason=="ssids" || reason=="dates" ||
+                (reason=="custom" || reason.startsWith("filter") || reason.startsWith("ssid") ||
+                 reason=="dates" || reason=="delivery" ||
                  reason.startsWith("widget") || reason.startsWith("drop")))) {
                 if (elapsed.elapsed()<18000) return later("prepare",500);
             }
@@ -474,7 +501,7 @@ class ReportWindow final : public QDialog {
             });
             return;
         }
-        manual(reason);
+        manual(reason,issues);
     }
     // Use the AirWave 8.2.15.2 authentication gateway. No credentials enter
     // the script, URL, report draft, settings, logs or a retry callback.

@@ -3,7 +3,8 @@
 (request, offline) => {
     "use strict";
     const state = (page, more = {}) => ({page, ...more});
-    const stop = reason => state("manual", {reason});
+    const issues = new Set();
+    const stop = reason => state("manual", {reason, issues:[...issues]});
     if (window !== top || (offline ? location.href !== "about:blank" :
         location.origin !== "https://airwave.coxhn.net")) return stop("site");
     const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -292,19 +293,47 @@
         clean(normalize(value)).replace(/^[- ]+|[- ]+$/g,""));
     const caption = el => {
         const label = el.labels?.[0];
-        if (label) return label.textContent.trim();
+        if (label?.textContent.trim()) return label.textContent.trim();
         if (el.nextSibling?.nodeType === Node.TEXT_NODE && el.nextSibling.textContent.trim())
             return el.nextSibling.textContent.trim();
+        const aria = el.getAttribute("aria-label")?.trim();
+        if (aria) return aria;
+        const id = el.getAttribute("aria-labelledby");
+        if (id) return document.getElementById(id)?.textContent.trim() || "";
         const sibling = el.nextElementSibling;
-        return sibling?.matches("span,label") ? sibling.textContent.trim() : "";
+        if (sibling?.matches("span,label,b,strong") && !sibling.querySelector("input,select,button") &&
+            !sibling.control && !sibling.htmlFor) return sibling.textContent.trim();
+        // Older table layouts put the checkbox or radio and caption in separate cells.
+        const cell = el.closest("td,th"), next = cell?.nextElementSibling;
+        if (cell && next && !cell.textContent.trim() && all("input",cell).length === 1 &&
+            !next.querySelector("input,select,button")) return next.textContent.trim();
+        return "";
     };
     const notify = el => {
         for (const event of ["input","change"]) el.dispatchEvent(new Event(event,{bubbles:true}));
     };
+    // Inspect independent fields together, even when the checklist fails.
+    // Send only fixed issue keys to the status line. Recheck after edits.
+    const start = field(/^Report Start$/i,input), end = field(/^Report End$/i,input);
+    for (const [key,el] of [["title",title],["start",start],["end",end]]) {
+        if (!el || !shown(el) || el.readOnly || el.matches(":disabled") || el.form !== title.form ||
+            (command === "submit" && el.value !== request[key])) issues.add(key);
+    }
+    if (start === end || start === title || end === title) {
+        issues.add("start");
+        issues.add("end");
+    }
+    const dateIssue = issues.size > 0;
+    for (const [key,label] of [["schedule","Schedule"],["email","Email Report"],["export","Export Report"]]) {
+        const el = field(new RegExp("^"+label+"$","i"),"input[type=radio]:checked,select");
+        const value = el?.matches("select") ? text(single(Array.from(el.selectedOptions))) : el && caption(el);
+        if (!el || !shown(el) || el.form !== title.form || !/^no$/i.test(normalize(value))) issues.add(key);
+    }
     // AMP places SSID: Use selected SSIDs under Report Restrictions.
     // Keep report columns and other "Selected" restrictions out of this match.
     if (!restrictions) return stop("filterSection");
-    const usage = labels.find(el => before(restrictions,el) && /^Usage by SSID\s*:$/i.test(text(el)) &&
+    const usage = elements.find(el => before(restrictions,el) && el.textContent.length < 100 &&
+        /^Usage by SSID\s*:?$/i.test(text(el)) && shown(el) &&
         !el.closest("label")?.control?.matches("input[type=checkbox]") && !el.querySelector("input"));
     const inSection = el => before(restrictions,el) && (!usage || before(el,usage)) && shown(el);
     const headings = labels.filter(el => inSection(el) && ssidLabel.test(clean(text(el))));
@@ -338,15 +367,42 @@
         return state("advance",{step:"filter"});
     }
 
-    if (!usage) return stop("ssids");
-    const boxes = all("input[type=checkbox]").filter(el => before(filter,el) && before(el,usage));
-    const ssids = boxes.map(caption);
-    if (!ssids.length || boxes.some(el => el.disabled || !shown(el)) ||
-        new Set(ssids).size !== ssids.length || ssids.some(s => !s || /^(?:select all|all ssids)$/i.test(s)))
-        return stop("ssids");
-    const start = field(/^Report Start$/,input), end = field(/^Report End$/,input);
-    if (!start || !end || new Set([start,end,title]).size !== 3 ||
-        [start,end,title].some(el => el.readOnly || el.disabled)) return stop("dates");
+    if (!usage) return stop("ssidBoundary");
+    // The first control can toggle the entire checklist. Never offer it as a
+    // network or click it, even when clearing an existing selection.
+    const bulkLabel = s => /^(?:select all(?: ssids?)?|all ssids?)$/i.test(clean(normalize(s)));
+    let bulk = null;
+    const boxes = [], ssids = [];
+    for (const el of all("input[type=checkbox]")) {
+        if (!before(filter,el) || !before(el,usage)) continue;
+        if (!shown(el) && !Array.from(el.labels || []).some(shown)) {
+            if (el.checked && !el.matches(":disabled")) issues.add("ssidHidden");
+            continue;
+        }
+        if (el.form !== title.form) issues.add("ssidScope");
+        const name = caption(el);
+        if (!name) { issues.add("ssidCaption"); continue; }
+        if (bulkLabel(name)) {
+            if (bulk || boxes.length) issues.add("ssidBulk");
+            bulk = el;
+            continue;
+        }
+        if (el.matches(":disabled")) issues.add("ssidDisabled");
+        boxes.push(el);
+        ssids.push(name);
+    }
+    if (!boxes.length && !issues.has("ssidCaption")) issues.add("ssidEmpty");
+    if (new Set(ssids).size !== ssids.length) issues.add("ssidDuplicate");
+    if (command === "submit") {
+        const selected = new Set(request.ssids);
+        if (bulk?.checked && selected.size !== boxes.length) issues.add("ssidBulk");
+        if (boxes.some((el,i) => el.indeterminate || el.checked !== selected.has(ssids[i])))
+            issues.add("ssidMismatch");
+    }
+    const listIssue = [...issues].find(key => key.startsWith("ssid"));
+    if (listIssue) return stop(listIssue);
+    if (dateIssue) return stop(command === "submit" ? "changed" : "dates");
+    if (issues.size) return stop("delivery");
     if (preparing) return state("choose",{ssids});
     if (!["fill","submit"].includes(command)) return stop("form");
 
@@ -365,17 +421,8 @@
         }
         return state("advance",{step:"verify"});
     }
-    if (boxes.some((el,i) => el.checked !== wanted.has(ssids[i]) || el.form !== title.form) ||
-        start.form !== title.form || end.form !== title.form ||
-        title.value !== request.title || start.value !== request.start || end.value !== request.end)
-        return stop("changed");
     // Only an explicit Generate Report from the native picker reaches this command.
-    // Recheck the three independent one-time settings immediately before click.
     if (request.title !== request.ssids.join(", ")) return stop("changed");
-    for (const label of ["Schedule","Email Report","Export Report"]) {
-        const radio = field(new RegExp("^"+label+"$","i"),"input[type=radio]:checked");
-        if (!radio || !shown(radio) || !/^no$/i.test(caption(radio))) return stop("delivery");
-    }
     if (action.dataset.acsSubmitted || action.getAttribute("aria-disabled")==="true")
         return stop("changed");
     action.dataset.acsSubmitted = "true";
