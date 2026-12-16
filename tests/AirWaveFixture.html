@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Stations offline check</title>
+<a href="#" onclick="document.querySelector('main').innerHTML=defs.innerHTML;return false">Definitions</a>
+<section>Reports</section>
+<main></main>
+<template id="defs">
+  <div>Report definitions:</div><button onclick="document.querySelector('main').innerHTML=custom.innerHTML">Add</button> New Report Definition
+</template>
+<template id="custom">
+<h2>Report Definition</h2>
+<label>Title: <input id="title"></label>
+<div><label for="type">Type:</label><select id="type"><option>Custom</option></select></div>
+<h3>Custom Options</h3>
+<table><tr><th>Available Options</th><th>Selected Options</th></tr>
+<tr><td><strong>Network Usage</strong>
+<div draggable="true" ondragstart="dragged=this">Client Count</div>
+<div draggable="true" ondragstart="dragged=this">Usage by SSID</div></td>
+<td><div style="height:120px;width:240px" ondragover="event.preventDefault()" ondrop="dragged.textContent='Network Usage: '+dragged.textContent; this.append(dragged)"></div></td>
+</tr></table>
+<h3>Report Restrictions</h3>
+<table>
+<tr><td>Filter by SSID:</td><td>
+<select id="filter" onchange="document.querySelector('#choices').hidden=false"><option>All</option><option>Selected</option></select>
+<div hidden id="choices"><label><input type=checkbox>Group A</label>
+<label><input type=checkbox>Group AA</label><label><input type=checkbox>Second &amp; third</label></div>
+</td></tr>
+<tr><td>Usage by SSID:</td><td><label><input id="column" type=checkbox checked>Interval</label></td></tr>
+<tr><td>Report Start:</td><td><input id="start"></td></tr>
+<tr><td>Report End:</td><td><input id="end" onchange="check()"></td></tr>
+</table>
+<button onclick="document.body.innerHTML='Unexpected submission'">Add and Run</button>
+</template>
+<script>
+let dragged;
+function check() {
+    const selection = [...document.querySelectorAll("#choices input")].map(e=>e.checked);
+    const value = id => document.getElementById(id).value;
+    if (JSON.stringify(selection)!=="[true,false,true]" || value("filter")!=="Selected" ||
+        !document.querySelector("#column").checked || value("title")!=="Customer's <event>" ||
+        !value("start").endsWith(" 00:00") || value("start")===value("end")) {
+        document.querySelector("#title").value = "Invalid combination";
+    }
+}
+</script>
+<script>
+// Use the same page adapter in WebView2 for cases that should never send
+// the form or activate a report command on the wrong page.
+const adapter = (/*FORM_SCRIPT*/);
+const root = document.querySelector("main");
+function verify(condition) {
+    if (!condition) throw new Error("Offline report fixture failed");
+}
+try {
+    const run = (command,data={}) => adapter({command,...data},true);
+    root.innerHTML='<input type="password"><button>PDF export</button>';
+    verify(run("prepare").page==="login" && run("pdf").page==="login");
+    root.innerHTML='<h3>Generated reports:</h3><table><tr><th>Generation Time</th><th>Title</th></tr><tr><td>Pending</td><td>Example</td></tr></table>';
+    verify(run("inspect",{title:"Example"}).page==="pending");
+    verify(run("inspect",{title:"Other"}).page==="generated");
+    verify(run("print").page==="manual");
+    root.innerHTML='<h3>Generated on Tuesday</h3><a>PDF export</a><button>Print report</button><button>Email this report</button>';
+    const clicks=[];
+    root.querySelectorAll("a,button").forEach(e=>e.onclick=()=>clicks.push(e.innerText));
+    verify(run("inspect").page==="detail" && !clicks.length);
+    run("pdf");
+    run("print");
+    verify(clicks.join(",")==="PDF export,Print report");
+    root.innerHTML=custom.innerHTML;
+    document.getElementById("title").value="Existing";
+    verify(run("prepare").reason==="existing");
+    document.getElementById("title").value="";
+    verify(run("prepare").step==="Client Count");
+    verify(run("prepare").step==="Usage by SSID");
+    document.getElementById("filter").outerHTML='<label><input type=radio name=ssid checked>All</label><label><input type=radio name=ssid onchange="document.getElementById(&quot;choices&quot;).hidden=false">Selected</label>';
+    verify(run("prepare").step==="filter" && run("prepare").page==="choose");
+    const values={title:"Example",start:"12/15/2026 00:00",end:"12/16/2026 00:00"};
+    verify(run("fill",{...values,ssids:[]}).reason==="changed");
+    verify(run("fill",{...values,ssids:["Missing"]}).reason==="changed");
+    verify(!document.querySelector("#choices input:checked"));
+    document.querySelector("#choices label").lastChild.textContent="Group AA";
+    verify(run("prepare").reason==="ssids");
+    root.replaceChildren();
+} catch (error) {
+    document.body.innerHTML="<input type=password>Fixture validation failed";
+}
+</script>

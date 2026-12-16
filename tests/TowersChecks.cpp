@@ -9,7 +9,12 @@ static int checks=0;
 
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
+#ifdef ACS_AIRWAVE
+    const bool smoke=app.arguments().contains("--airwave-smoke");
+    CHECK(QGuiApplication::platformName()==(smoke ? "windows" : "offscreen"));
+#else
     CHECK(QGuiApplication::platformName()=="offscreen");
+#endif
     QStandardPaths::setTestModeEnabled(true);
     QTemporaryDir temp;
     CHECK(temp.isValid());
@@ -50,6 +55,79 @@ int main(int argc,char **argv) {
     CHECK(!window.findChild<QWidget*>("roomPanel") && !window.findChild<QWidget*>("roomSearch"));
     const auto sites=window.findChildren<QPushButton*>("siteLink");
     CHECK(sites.size()==3);
+    auto *reports=window.findChild<QPushButton*>("airWaveReports");
+#ifdef ACS_AIRWAVE
+    if (smoke) {
+        sites.at(Stations)->click();
+        CHECK(reports && reports->isVisible());
+        bool retried=false, prepared=false, filled=false, loaded=false;
+        QTimer poll;
+        QObject::connect(&poll,&QTimer::timeout,&window,[&] {
+            auto *dialog=window.findChild<QDialog*>("stationsReports");
+            if (!dialog) return;
+            auto *print=dialog->findChild<QPushButton*>("airWavePrint");
+            auto *retry=dialog->findChild<QPushButton*>("airWaveRetry");
+            if (!retried && retry && retry->isVisible() && print && !print->isEnabled()) {
+                for (auto *label:dialog->findChildren<QLabel*>())
+                    retried |= label->text().contains("company VPN");
+                retry->click();
+                return;
+            }
+            auto *prepare=dialog->findChild<QPushButton*>("airWavePrepare");
+            auto *status=dialog->findChild<QLabel*>("reportStatus");
+            if (!prepared && prepare && prepare->isVisible()) {
+                prepared=true;
+                prepare->click();
+                return;
+            }
+            if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection"); picker && !filled) {
+                auto *title=picker->findChild<QLineEdit*>("reportTitle");
+                auto *list=picker->findChild<QListWidget*>("reportSsids");
+                auto *fill=picker->findChild<QPushButton*>("fillReport");
+                if (!title || !list || !fill || fill->isEnabled() || list->count()!=3) {
+                    picker->reject();
+                    return;
+                }
+                title->setText("Customer's <event>");
+                list->item(0)->setCheckState(Qt::Checked);
+                for (auto *field:picker->findChildren<QLineEdit*>())
+                    if (field->placeholderText()=="Search SSIDs") field->setText("second");
+                if (!list->item(0)->isHidden() || list->item(2)->isHidden()) {
+                    picker->reject();
+                    return;
+                }
+                list->item(2)->setCheckState(Qt::Checked);
+                filled=true;
+                fill->click();
+                return;
+            }
+            if (status && status->text().contains("Check 2 SSID") && !print->isEnabled()) {
+                loaded=true;
+                dialog->reject();
+            }
+        });
+        poll.start(100);
+        QTimer::singleShot(18000,&window,[&]{
+            if (auto *dialog=window.findChild<QDialog*>("stationsReports")) {
+                qWarning()<<dialog->findChild<QLabel*>("reportStatus")->text();
+                if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection")) picker->reject();
+                dialog->reject();
+            }
+        });
+        reports->click();
+        CHECK(retried && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
+        puts("PASS offline Stations VPN retry, Custom widgets, SSID filter, combined review and close.");
+        return 0;
+    }
+    CHECK(reports && !reports->isVisible());
+    CHECK(AirWave::allowed(QUrl("https://airwave.coxhn.net/reports?id=1")));
+    for (const auto *url : {"http://airwave.coxhn.net/", "https://airwave.coxhn.net:8443/",
+            "https://airwave.coxhn.net.example.org/","https://user@airwave.coxhn.net/",
+            "https://airwave.coxhn.net@example.org/","file:///example","about:blank"})
+        CHECK(!AirWave::allowed(QUrl(url)));
+#else
+    CHECK(!reports);
+#endif
     for (auto size : {QSize(860,560),QSize(1200,740)}) {
         window.resize(size);
         for (int i=0; i<sites.size(); ++i) {
@@ -57,10 +135,18 @@ int main(int argc,char **argv) {
             app.processEvents(); app.processEvents();
             CHECK(tabs->currentIndex()==i && sites.at(i)->isChecked());
             CHECK(checkWorkspace(window,siteDisplayName(i)));
+#ifdef ACS_AIRWAVE
+            CHECK(reports->isVisible()==(i==Stations));
+            if (i==Stations) {
+                CHECK(reports->fontMetrics().horizontalAdvance(reports->text())<reports->width());
+                CHECK(reports->geometry().right()<window.findChild<QLabel*>("workspaceTitle")->geometry().left());
+            }
+#endif
         }
         mode->setCurrentIndex(1);
         app.processEvents(); app.processEvents();
         CHECK(checkWorkspace(window,"Cisco") && !sites.first()->isVisible());
+        CHECK(!reports || !reports->isVisible());
         mode->setCurrentIndex(0);
         sites.first()->click();
     }

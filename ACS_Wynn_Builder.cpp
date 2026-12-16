@@ -9,6 +9,9 @@
 #include "OrderImport.h"
 #include "PasswordField.h"
 #include "MidnightWorkspace.h"
+#ifdef ACS_AIRWAVE
+#include "AirWaveReports.h"
+#endif
 #include <QButtonGroup>
 #include <QGuiApplication>
 #include <QFontDatabase>
@@ -3966,6 +3969,26 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     importOrder->setObjectName("importOrder");
     importOrder->setIcon(QIcon(":/import.svg"));
     importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
+#ifdef ACS_AIRWAVE
+    auto *reports = new QPushButton("AirWave Reports",toolbar);
+    reports->setObjectName("airWaveReports");
+    workspace->setHeaderAction(reports,Qt::AlignLeft);
+    auto stationsActive = [this] {
+        return modeTabs->currentIndex() == 0 && ui->siteTabs->currentIndex() == Stations;
+    };
+    auto syncReports = [reports,stationsActive] { reports->setVisible(stationsActive()); };
+    connect(modeTabs,&QTabBar::currentChanged,this,syncReports);
+    connect(ui->siteTabs,&QTabWidget::currentChanged,this,syncReports);
+    syncReports();
+    connect(reports,&QPushButton::clicked,this,[this,stationsActive] {
+        if (!stationsActive()) return;
+        if (controllerTrustThread || pendingPersistentDeploy || ui->btn_deploy->text()=="Deploying...") {
+            statusBar()->showMessage("Wait for the active deployment to finish.",5000);
+            return;
+        }
+        AirWave::openStations(this);
+    });
+#endif
 #ifdef ACS_ROOM_TESTING
     auto *roomButton=new QPushButton("Room WiFi",toolbar);
     roomButton->setObjectName("roomWifiButton");

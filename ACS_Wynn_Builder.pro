@@ -4,6 +4,17 @@ CONFIG -= debug
 QMAKE_CXXFLAGS += /utf-8 /wd4996
 INCLUDEPATH += $$PWD $$PWD/third_party/libssh/include
 LIBS += "$$PWD/third_party/libssh/lib/ssh.lib" windowsapp.lib
+contains(CONFIG, airwave) {
+    WEBVIEW2 = $$PWD/dist/webview2-1.0.4402.50/build/native
+    !exists($$WEBVIEW2/include/WebView2.h): error("Run setup_airwave.ps1 first")
+    INCLUDEPATH += $$WEBVIEW2/include
+    LIBS += "$$WEBVIEW2/x64/WebView2LoaderStatic.lib" ole32.lib user32.lib shlwapi.lib version.lib
+    DEFINES += ACS_AIRWAVE
+    SOURCES += AirWaveReports.cpp
+    HEADERS += AirWaveReports.h
+    RESOURCES += AirWave.qrc
+    contains(CONFIG, release_checks)|contains(CONFIG, qa_tests): RESOURCES += tests/AirWaveFixture.qrc
+}
 # The room controls are only compiled into the opt-in prerelease.
 contains(CONFIG, room_testing) {
     DEFINES += ACS_ROOM_TESTING
