@@ -719,6 +719,73 @@ int main(int argc,char **argv) {
     CHECK(ssid->text().isEmpty() && group->text().isEmpty() && existing->text().isEmpty());
     CHECK(role->currentText()=="50Mbps-Per-User" && action->currentIndex()==NewWlan);
     tabs->setCurrentIndex(Stations); snap("stations");
+    auto *sshMethod = window.findChild<QComboBox*>("stationsSshMethod");
+    auto *connectStations = window.findChild<QPushButton*>("stationsConnect");
+    CHECK(sshMethod && sshMethod->isVisible() && sshMethod->currentText() == "Password");
+    CHECK(connectStations && connectStations->isVisible() && connectStations->text() == "Connect");
+    CHECK(window.findChild<QPushButton*>("btn_test_ssh")->isEnabled());
+    auto *sshPassword = window.findChild<QLineEdit*>("entry_ssh_pass");
+    const auto stationsIp = window.findChild<QLineEdit*>("entry_ip")->text();
+    CHECK(!window.stationsInteractiveLogin(stationsIp));
+    sshMethod->setCurrentIndex(1);
+    CHECK(window.stationsInteractiveLogin(stationsIp) && !window.stationsInteractiveLogin("other.invalid"));
+    sshMethod->setCurrentIndex(0);
+    {
+        ControllerSessionManager manager;
+        QString refusal;
+        QObject::connect(&manager, &ControllerSessionManager::connectFinished,
+            [&](bool ok, const QString &why) { if (!ok) refusal = why; });
+        CHECK(QMetaObject::invokeMethod(&manager, "connectPersistent", Qt::DirectConnection,
+            Q_ARG(QString, QString()), Q_ARG(QString, QString(" ")), Q_ARG(QString, QString("fake")),
+            Q_ARG(bool, false), Q_ARG(bool, false)));
+        CHECK(refusal.contains("username"));
+        static int attempts, rounds, answers, response, prompts;
+        static QByteArray received, question;
+        static char echo;
+        SshAuthApi fake;
+        fake.password = [](ssh_session, const char*, const char *bytes) {
+            ++attempts; received = bytes; return response;
+        };
+        fake.interactive = [](ssh_session, const char*, const char*) -> int {
+            return ++rounds == 1 ? SSH_AUTH_INFO : response;
+        };
+        fake.count = [](ssh_session) { return prompts; };
+        fake.prompt = [](ssh_session, unsigned, char *visible) { *visible = echo; return question.constData(); };
+        fake.answer = [](ssh_session, unsigned, const char *bytes) { ++answers; received = bytes; return 0; };
+        question = "Password: ";
+        prompts = 1;
+        for (int length : {13, 18, 32}) {
+            const auto value = QString(" %1!@#$ ").arg(QString(length-6, 'x'));
+            CHECK(value.size() == length);
+            sshPassword->clear();
+            QApplication::clipboard()->setText(value);
+            sshPassword->paste();
+            QApplication::clipboard()->clear();
+            CHECK(sshPassword->text() == value);
+            attempts = rounds = answers = 0;
+            response = SSH_AUTH_DENIED;
+            const auto error = authenticateController(nullptr, sshPassword->text(), false, fake);
+            CHECK(error.contains("rejected") && !error.contains(value) && received == value.toUtf8());
+            CHECK(attempts == 1 && !rounds && !answers);
+            response = SSH_AUTH_SUCCESS;
+            received.clear();
+            CHECK(authenticateController(nullptr, sshPassword->text(), true, fake).isEmpty());
+            CHECK(attempts == 1 && rounds == 2 && answers == 1 && received == value.toUtf8());
+        }
+        sshPassword->clear();
+        for (const auto &scenario : {"otp", "change", "echo", "multiple", "repeat", "empty"}) {
+            const QString kind(scenario);
+            question = kind == "otp" ? "OTP:" : kind == "change" ? "New password:" : "Password:";
+            prompts = kind == "multiple" ? 2 : kind == "empty" ? 0 : 1;
+            echo = kind == "echo";
+            rounds = attempts = answers = 0;
+            response = SSH_AUTH_INFO;
+            CHECK(!authenticateController(nullptr, "example", true, fake).isEmpty());
+            CHECK(!attempts && answers == (kind == "repeat" ? 1 : 0) && rounds <= 5);
+        }
+        response = SSH_AUTH_PARTIAL;
+        CHECK(authenticateController(nullptr, "example", false, fake).contains("additional verification"));
+    }
     CHECK(!group->isVisible() && imports->isVisible() && buyout->isVisible());
     CHECK(checkVisibility(psk,true));
     auto *stationRole=window.findChild<QComboBox*>("stationsRole");
@@ -731,6 +798,21 @@ int main(int argc,char **argv) {
     CHECK(out->toPlainText().contains("50Mbps-Per-User"));
     CHECK(generate().contains("forward-mode decrypt-tunnel"));
     CHECK(out->toPlainText().contains("initial-role \"50Mbps-Per-User\""));
+    {
+        const auto reviewed = out->toPlainText();
+        auto *manager = window.controllerSessionManager();
+        CHECK(manager);
+        manager->connectionStateChanged(true, false, stationsIp, "fixture");
+        app.processEvents();
+        CHECK(connectStations->text() == "Disconnect" && !sshMethod->isEnabled());
+        CHECK(window.hasActiveControllerSession(false, stationsIp, "fixture"));
+        CHECK(!window.hasActiveControllerSession(false, stationsIp, "someone-else"));
+        connectStations->click();
+        QMetaObject::invokeMethod(manager, [] {}, Qt::BlockingQueuedConnection);
+        app.processEvents();
+        CHECK(connectStations->text() == "Connect" && sshMethod->isEnabled());
+        CHECK(out->toPlainText() == reviewed);
+    }
     stationRole->setCurrentIndex(1);
     CHECK(out->toPlainText().contains("10mbps-Per-User") && !out->toPlainText().contains("50Mbps-Per-User"));
     CHECK(generate().contains("initial-role \"10mbps-Per-User\""));
@@ -745,6 +827,7 @@ int main(int argc,char **argv) {
     CHECK(stationRole->currentText()=="50Mbps-Per-User");
     ssid->setText("Guest"); security->setCurrentText("Open");
     tabs->setCurrentIndex(WynnEncore); snap("wynn");
+    CHECK(!sshMethod->isVisible() && !connectStations->isVisible());
     CHECK(!stationRole->isVisible() && wynnRole->isVisible() && !wynnRole->isReadOnly());
     CHECK(generate().contains("forward-mode tunnel") && !out->toPlainText().contains("ACS_Example"));
     tabs->setCurrentIndex(WynnTowers);

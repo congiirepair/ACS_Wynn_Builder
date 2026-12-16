@@ -1940,6 +1940,53 @@ void addTreeCategory(QTreeWidget* tree, const QString& title,
 // SSH WORKER
 // ====================================================
 
+struct SshAuthApi {
+    decltype(&ssh_userauth_password) password = ssh_userauth_password;
+    decltype(&ssh_userauth_kbdint) interactive = ssh_userauth_kbdint;
+    decltype(&ssh_userauth_kbdint_getnprompts) count = ssh_userauth_kbdint_getnprompts;
+    decltype(&ssh_userauth_kbdint_getprompt) prompt = ssh_userauth_kbdint_getprompt;
+    decltype(&ssh_userauth_kbdint_setanswer) answer = ssh_userauth_kbdint_setanswer;
+};
+
+// Run exactly the chosen method after host verification. Never try a second
+// password on denial or substitute the password for an OTP or a new password.
+static QString authenticateController(ssh_session session, const QString &pass,
+                                      bool keyboardInteractive, const SshAuthApi &api = {}) {
+    if (pass.isEmpty() || pass.contains(QChar::Null))
+        return "Enter a valid controller password.";
+    int result;
+    if (!keyboardInteractive) {
+        auto bytes = pass.toUtf8();
+        result = api.password(session, nullptr, bytes.constData());
+        bytes.fill(0);
+    } else {
+        bool answered = false;
+        int exchanges = 0;
+        while ((result = api.interactive(session, nullptr, nullptr)) == SSH_AUTH_INFO) {
+            if (++exchanges > 4)
+                return "SSH sign-in stopped after repeated challenges.";
+            const int count = api.count(session);
+            if (count == 0) continue; // Informational message with no input.
+            char echo = 1;
+            const auto prompt = count == 1
+                ? QString::fromUtf8(api.prompt(session, 0, &echo)).trimmed().toLower() : QString();
+            if (answered || echo || (prompt != "password:" && prompt != "password" && prompt != "enter password:"))
+                return "SSH requested extra or unrecognized input. The prompt was left unanswered.";
+            auto bytes = pass.toUtf8();
+            const int rc = api.answer(session, 0, bytes.constData());
+            bytes.fill(0);
+            if (rc != SSH_OK) return "Could not answer the SSH password prompt.";
+            answered = true;
+        }
+    }
+    if (result == SSH_AUTH_SUCCESS) return {};
+    if (result == SSH_AUTH_PARTIAL) return "SSH requires additional verification. Check with the controller administrator.";
+    if (result == SSH_AUTH_DENIED)
+        return QString("SSH %1 sign-in was rejected. Check the controller username and SSH access. No retry was made.")
+            .arg(keyboardInteractive ? "keyboard-interactive" : "password");
+    return "SSH sign-in could not finish. Check the connection to the controller.";
+}
+
 SshWorker::SshWorker(QString ip, QString user, QString pass,
     QString script, DeploymentOptions options, QObject* parent)
     : QThread(parent), targetIp(ip), username(user),
@@ -1953,6 +2000,11 @@ void SshWorker::run() {
         return;
     }
 #endif
+    if (username.trimmed().isEmpty()) {
+        emit updateLog(">>> ERROR: Enter the controller username.");
+        emit deployFinished();
+        return;
+    }
     emit updateLog(">>> Initializing SSH Connection to " + targetIp + "...");
 
     ssh_session session = ssh_new();
@@ -1987,10 +2039,9 @@ void SshWorker::run() {
     }
     emit updateLog(">>> Stage: SSH transport established.");
     emit updateLog(">>> Stage: authenticating...");
-    int rc = ssh_userauth_password(session, nullptr, password.toStdString().c_str());
-
-    if (rc != SSH_AUTH_SUCCESS) {
-        emit updateLog(">>> ERROR: Authentication failed: " + QString(ssh_get_error(session)));
+    const auto authError = authenticateController(session, password, !isCiscoDeploy && deployOptions.keyboardInteractive);
+    if (!authError.isEmpty()) {
+        emit updateLog(">>> ERROR: " + authError + " No deployment commands were sent.");
         password.fill('0');
         password.clear();
         closeSshSession(session);
@@ -2185,11 +2236,13 @@ void ControllerSessionManager::closeSession() {
     currentPassword.fill('0');
     currentPassword.clear();
     currentCiscoMode = false;
+    currentKeyboardInteractive = false;
 }
 
 void ControllerSessionManager::disconnectPersistent() {
     const bool previousCiscoMode = currentCiscoMode;
-    if (connected)
+    // Aruba keeps the reviewed script in the output pane between logins.
+    if (connected && previousCiscoMode)
         emit logMessage(">>> Controller session disconnected.");
     closeSession();
     emit connectionStateChanged(false, previousCiscoMode, QString(), QString());
@@ -2197,7 +2250,7 @@ void ControllerSessionManager::disconnectPersistent() {
 
 static QJsonObject bundledTowersConfig();
 
-void ControllerSessionManager::connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode) {
+void ControllerSessionManager::connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode, bool keyboardInteractive) {
     if (connected && currentIp == ip && currentUser == user && currentCiscoMode == isCiscoMode) {
         emit connectFinished(true, (isCiscoMode ? "Cisco" : "Aruba") + QString(" controller session is already connected."));
         emit connectionStateChanged(true, currentCiscoMode, currentIp, currentUser);
@@ -2207,6 +2260,11 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
     closeSession();
 
     const QString controllerLabel = isCiscoMode ? "Cisco" : "Aruba";
+    if (user.trimmed().isEmpty() || pass.isEmpty()) {
+        emit connectFinished(false, "Enter the controller username and password.");
+        emit connectionStateChanged(false, isCiscoMode, QString(), QString());
+        return;
+    }
     emit logMessage(">>> Connecting persistent " + controllerLabel + " session to " + ip + "...");
 
     QString probeError;
@@ -2242,8 +2300,9 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
         emit connectionStateChanged(false,isCiscoMode,QString(),QString());
         return;
     }
-    if (ssh_userauth_password(session, nullptr, pass.toStdString().c_str()) != SSH_AUTH_SUCCESS) {
-        const QString error = controllerLabel + " authentication failed: " + QString(ssh_get_error(session));
+    const auto authError = authenticateController(session, pass, !isCiscoMode && keyboardInteractive);
+    if (!authError.isEmpty()) {
+        const QString error = controllerLabel + " " + authError;
         closeSession();
         emit connectFinished(false, error);
         emit connectionStateChanged(false, isCiscoMode, QString(), QString());
@@ -2296,6 +2355,7 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
 
     connected = true;
     currentCiscoMode = isCiscoMode;
+    currentKeyboardInteractive = !isCiscoMode && keyboardInteractive;
     currentIp = ip;
     currentUser = user;
     currentPassword = pass;
@@ -2597,6 +2657,7 @@ void ControllerSessionManager::deployPersistentInternal(QString script) {
         const QString reconnectPassword = currentPassword;
         const bool reconnectCiscoMode = currentCiscoMode;
 
+        const bool reconnectInteractive = currentKeyboardInteractive;
         emit logMessage(">>> " + controllerLabel + " shell closed after deployment. Reconnecting persistent session...");
         closeSession();
         emit connectionStateChanged(false, reconnectCiscoMode, QString(), QString());
@@ -2606,7 +2667,7 @@ void ControllerSessionManager::deployPersistentInternal(QString script) {
             emit deployFinished(false, controllerLabel + " deployment completed, but the controller could not be reached to restore the session.");
             return;
         }
-        connectPersistent(reconnectIp, reconnectUser, reconnectPassword, reconnectCiscoMode);
+        connectPersistent(reconnectIp, reconnectUser, reconnectPassword, reconnectCiscoMode, reconnectInteractive);
 
         if (connected && currentIp == reconnectIp && currentUser == reconnectUser && currentCiscoMode == reconnectCiscoMode) {
             emit logMessage(">>> " + controllerLabel + " session restored after deployment.");
@@ -2616,7 +2677,7 @@ void ControllerSessionManager::deployPersistentInternal(QString script) {
             return;
         }
 
-        emit deployFinished(false, controllerLabel + " deployment completed, but the session could not be restored automatically.");
+        emit deployFinished(false, controllerLabel + " SSH reconnect failed after commands were sent. Verify the WLAN before trying again.");
         return;
     }
 
@@ -3514,6 +3575,8 @@ void WizardPage6::initializePage() {
         return;
     }
 
+    deployOptions.keyboardInteractive = !deployOptions.useCiscoShellLogin && wizardOwner
+        && field("site").toInt() == Stations && wizardOwner->stationsInteractiveLogin(ip);
     auto startWorkerDeploy = [this, ip, user, pass, script]() {
         SshWorker* worker = new SshWorker(ip, user, pass, script, deployOptions, this);
         connect(worker, &SshWorker::updateLog, this, [this](const QString& msg) {
@@ -3655,7 +3718,7 @@ void WizardPage6::initializePage() {
                 Q_ARG(QString, ip),
                 Q_ARG(QString, user),
                 Q_ARG(QString, pass),
-                Q_ARG(bool, deployOptions.useCiscoShellLogin));
+                Q_ARG(bool, deployOptions.useCiscoShellLogin), Q_ARG(bool, deployOptions.keyboardInteractive));
             });
         return;
     }
@@ -3825,6 +3888,16 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ui->gridLayoutSSH->removeWidget(ui->controllerTitle);
     controllerHeading->addWidget(ui->controllerTitle);
     controllerHeading->addWidget(sectionRule(), 1);
+    stationsAuth = new QComboBox(ui->card1);
+    stationsAuth->setObjectName("stationsSshMethod");
+    stationsAuth->setAccessibleName("Stations SSH sign-in method");
+    stationsAuth->setToolTip("SSH sign-in method for Stations Casinos");
+    stationsAuth->addItems({"Password", "Keyboard-interactive"});
+    stationsConnect = new QPushButton("Connect", ui->card1);
+    stationsConnect->setObjectName("stationsConnect");
+    controllerHeading->addWidget(stationsAuth);
+    controllerHeading->addWidget(stationsConnect);
+    connect(stationsConnect, &QPushButton::clicked, this, &ACS_Wynn_Builder::on_btn_test_ssh_clicked);
     ui->gridLayoutSSH->addLayout(controllerHeading, 0, 0, 1, 3);
     ui->gridLayoutSSH->setContentsMargins(0, 0, 0, 0);
     ui->gridLayoutSSH->setHorizontalSpacing(12);
@@ -4469,6 +4542,18 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(persistentSessionManager, &ControllerSessionManager::connectFinished, this,
         [this](bool success, const QString& message) {
             ui->btn_test_ssh->setEnabled(true);
+            if (stationsConnecting) {
+                stationsConnecting = false;
+                updateCiscoConnectionUi();
+                if (success) {
+                    statusBar()->showMessage("Stations SSH connected. No configuration sent.", 7000);
+                    dropStaleArubaSession();
+                } else {
+                    statusBar()->showMessage("Stations SSH sign-in failed.", 7000);
+                    QMessageBox::warning(this, "Stations SSH", message);
+                }
+                return;
+            }
             if (!success) {
                 const bool wasWaitingToDeploy = pendingPersistentDeploy;
                 pendingAutoCiscoWlanIdSelection = false;
@@ -4476,10 +4561,12 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
                 pendingPersistentDeployIsCiscoMode = false;
                 pendingPersistentDeployScript.clear();
                 if (wasWaitingToDeploy) {
+                    controllerDeploying = false;
                     ui->btn_deploy->setEnabled(true);
                     ui->btn_deploy->setText("Deploy");
                 }
-                appendOutputText(">>> ERROR: " + message, "Deployment console");
+                appendOutputText(">>> ERROR: " + message +
+                    (wasWaitingToDeploy ? " No deployment commands were sent." : ""), "Deployment console");
             }
             else if (pendingPersistentDeploy && ciscoSessionIsCiscoMode == pendingPersistentDeployIsCiscoMode) {
                 const QString script = pendingPersistentDeployScript;
@@ -4489,6 +4576,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
                 QMetaObject::invokeMethod(persistentSessionManager, "deployPersistent", Qt::QueuedConnection,
                     Q_ARG(QString, script));
             } else if (pendingPersistentDeploy) {
+                controllerDeploying = false;
+                ui->btn_deploy->setText("Deploy");
                 pendingPersistentDeploy = false;
                 pendingPersistentDeployIsCiscoMode = false;
                 pendingPersistentDeployScript.clear();
@@ -4506,6 +4595,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         });
     connect(persistentSessionManager, &ControllerSessionManager::deployFinished, this,
         [this](bool success, const QString& message) {
+            controllerDeploying = false;
+            updateStationsConnectionUi();
             ui->btn_deploy->setEnabled(true);
             ui->btn_deploy->setText("Deploy");
             if (deployProgressBar)
@@ -4855,7 +4946,26 @@ void ACS_Wynn_Builder::appendOutputText(const QString& text, const QString& titl
     ui->text_output->appendPlainText(text);
 }
 
+bool ACS_Wynn_Builder::stationsInteractiveLogin(const QString &ip) const {
+    return stationsAuth && stationsAuth->currentIndex() == 1 && !ip.isEmpty() && ip == apData.stations.ip;
+}
+
+void ACS_Wynn_Builder::updateStationsConnectionUi() {
+    if (!stationsConnect) return;
+    const bool visible = (!modeTabs || modeTabs->currentIndex() == 0) && ui->siteTabs->currentIndex() == Stations;
+    const bool connected = hasActiveControllerSession(false, apData.stations.ip);
+    const bool busy = stationsConnecting || controllerDeploying;
+    stationsAuth->setVisible(visible);
+    stationsConnect->setVisible(visible);
+    stationsAuth->setEnabled(!busy && !connected);
+    stationsConnect->setEnabled(!busy);
+    stationsConnect->setText(stationsConnecting ? "Connecting..." : connected ? "Disconnect" : "Connect");
+    stationsConnect->setToolTip(connected ? "Close the Stations SSH session"
+        : "Sign in to Stations over SSH without deploying a WLAN");
+}
+
 void ACS_Wynn_Builder::updateCiscoConnectionUi() {
+    updateStationsConnectionUi();
     const bool isCiscoMode = modeTabs && modeTabs->currentIndex() == 1;
     const bool hasCiscoSession = isCiscoMode && ciscoSessionConnected && ciscoSessionIsCiscoMode;
     // A connected session that is logged in to a different controller than the
@@ -4882,7 +4992,7 @@ void ACS_Wynn_Builder::updateCiscoConnectionUi() {
         ui->btn_generate_cisco->setEnabled(true);
     }
     if (ui->btn_deploy) {
-        ui->btn_deploy->setEnabled(isCiscoMode ? ciscoSessionMatchesTarget : true);
+        ui->btn_deploy->setEnabled(!controllerDeploying && !stationsConnecting && (!isCiscoMode || ciscoSessionMatchesTarget));
     }
     if (ciscoDetailsFrame) {
         ciscoDetailsFrame->setEnabled(true);
@@ -5347,10 +5457,12 @@ void ACS_Wynn_Builder::on_btn_remove_clicked() {
 }
 
 void ACS_Wynn_Builder::handleSshLog(QString message) {
+    if (stationsConnecting) return; // Preserve the reviewed script during a standalone sign-in.
     appendOutputText(message, "Deployment console");
 }
 
 void ACS_Wynn_Builder::on_btn_deploy_clicked() {
+    if (stationsConnecting || controllerDeploying || controllerTrustThread || !ui->btn_test_ssh->isEnabled()) return;
 #ifdef ACS_QA_BUILD
     statusBar()->showMessage("Controller writes are disabled in QA.",5000);
     return;
@@ -5406,8 +5518,8 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
     const bool hasReusableSession = hasActiveControllerSession(isCiscoMode, ip, user);
     const bool hasMismatchedSession = !hasReusableSession && hasControllerSessionInMode(isCiscoMode);
 
-    if (!hasReusableSession && isCiscoMode && user.isEmpty()) {
-        QMessageBox::warning(this, "SSH Error", "Please enter the Cisco controller username.");
+    if (!hasReusableSession && user.isEmpty()) {
+        QMessageBox::warning(this, "SSH Error", "Please enter the controller username.");
         return;
     }
 
@@ -5421,6 +5533,8 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
     // FIX (UI/UX): Show "Deploying..." while the operation is in progress
     // so the user has clear visual feedback that something is happening.
     ui->btn_deploy->setEnabled(false);
+    controllerDeploying = true;
+    updateStationsConnectionUi();
     ui->btn_deploy->setText("Deploying...");
     this->statusBar()->showMessage(
         isCiscoMode
@@ -5461,6 +5575,7 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
                   .arg(ciscoSessionIp.isEmpty() ? QString("another controller") : ciscoSessionIp, ip)
             : QString(">>> ERROR: No active Cisco session is connected. Click CONNECT first, then deploy."),
             "Deployment console");
+        controllerDeploying = false;
         ui->btn_deploy->setText("Deploy");
         updateCiscoConnectionUi();
         this->statusBar()->showMessage(hasMismatchedSession
@@ -5481,15 +5596,7 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
     DeploymentOptions deployOptions;
     deployOptions.sendInitialEnter = isCiscoMode;
     deployOptions.useCiscoShellLogin = isCiscoMode;
-
-    if (controllerTrustThread) {
-        appendOutputText(">>> ERROR: A controller trust check is already in progress.", "Deployment console");
-        ui->btn_deploy->setEnabled(true);
-        ui->btn_deploy->setText("Deploy");
-        updateCiscoConnectionUi();
-        this->statusBar()->showMessage("A controller preflight check is already running.", 5000);
-        return;
-    }
+    deployOptions.keyboardInteractive = !isCiscoMode && ui->siteTabs->currentIndex() == Stations && stationsInteractiveLogin(ip);
 
     if (hasFreshTrustedControllerPreflight(ip, user, deployOptions)) {
         ui->text_output->appendPlainText(">>> Reusing recent controller preflight result.");
@@ -5507,7 +5614,7 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
             Q_ARG(QString, ip),
             Q_ARG(QString, user),
             Q_ARG(QString, pass),
-            Q_ARG(bool, isCiscoMode));
+            Q_ARG(bool, isCiscoMode), Q_ARG(bool, deployOptions.keyboardInteractive));
         return;
     }
 
@@ -5527,6 +5634,7 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
             trustThread->deleteLater();
 
             auto restoreDeployUi = [this]() {
+                controllerDeploying = false;
                 ui->btn_deploy->setEnabled(true);
                 ui->btn_deploy->setText("Deploy");
                 updateCiscoConnectionUi();
@@ -5583,18 +5691,20 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
                 Q_ARG(QString, ip),
                 Q_ARG(QString, user),
                 Q_ARG(QString, pass),
-                Q_ARG(bool, isCiscoMode));
+                Q_ARG(bool, isCiscoMode), Q_ARG(bool, deployOptions.keyboardInteractive));
         });
     controllerTrustThread->start();
 }
 
 void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
     const bool isCiscoMode = modeTabs && modeTabs->currentIndex() == 1;
-
-    if (!isCiscoMode)
+    if (controllerDeploying || stationsConnecting || pendingPersistentDeploy || controllerTrustThread
+        || !ui->btn_test_ssh->isEnabled()
+        || (!isCiscoMode && ui->siteTabs->currentIndex() != Stations))
         return;
 
-    if (ciscoSessionConnected && ciscoSessionIsCiscoMode == isCiscoMode) {
+    const QString ip = isCiscoMode ? ui->entry_ip->text().trimmed() : currentArubaControllerIp();
+    if (isCiscoMode ? hasControllerSessionInMode(true) : hasActiveControllerSession(false, ip)) {
         pendingAutoCiscoWlanIdSelection = false;
         QMetaObject::invokeMethod(persistentSessionManager, "disconnectPersistent", Qt::QueuedConnection);
         updateCiscoConnectionUi();
@@ -5602,7 +5712,6 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
         return;
     }
 
-    const QString ip = ui->entry_ip->text().trimmed();
     const QString user = ui->entry_user->text().trimmed();
     const QString pass = ui->entry_ssh_pass->text();
 
@@ -5612,7 +5721,7 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
     }
 
     if (user.isEmpty()) {
-        QMessageBox::warning(this, "SSH Error", "Please enter the Cisco controller username.");
+        QMessageBox::warning(this, "SSH Error", "Please enter the controller username.");
         return;
     }
 
@@ -5621,17 +5730,20 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
         return;
     }
 
-    setOutputText(QString(), OutputKind::Deployment);
-    ui->text_output->appendPlainText(isCiscoMode
-        ? ">>> Starting Cisco controller connection..."
-        : ">>> Starting SSH connectivity test...");
+    if (isCiscoMode) {
+        setOutputText(QString(), OutputKind::Deployment);
+        ui->text_output->appendPlainText(">>> Starting Cisco controller connection...");
+    } else {
+        stationsConnecting = true;
+        updateStationsConnectionUi();
+    }
 
     ui->btn_test_ssh->setEnabled(false);
-    ui->btn_test_ssh->setText(isCiscoMode ? "Connecting..." : "Testing...");
+    ui->btn_test_ssh->setText("Connecting...");
     ui->btn_deploy->setEnabled(false);
     pendingAutoCiscoWlanIdSelection = isCiscoMode;
     this->statusBar()->showMessage(
-        isCiscoMode ? "Connecting to Cisco controller..." : "Testing Aruba SSH connectivity...",
+        isCiscoMode ? "Connecting to Cisco controller..." : "Connecting to Stations over SSH...",
         10000
     );
 
@@ -5639,27 +5751,19 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
     deployOptions.sendInitialEnter = isCiscoMode;
     deployOptions.useCiscoShellLogin = isCiscoMode;
     deployOptions.testOnly = true;
-
-    if (controllerTrustThread) {
-        appendOutputText(">>> ERROR: A controller trust check is already in progress.", "Deployment console");
-        ui->btn_test_ssh->setEnabled(true);
-        updateCiscoConnectionUi();
-        this->statusBar()->showMessage("A controller preflight check is already running.", 5000);
-        return;
-    }
+    deployOptions.keyboardInteractive = !isCiscoMode && stationsInteractiveLogin(ip);
 
     if (hasFreshTrustedControllerPreflight(ip, user, deployOptions)) {
-        ui->text_output->appendPlainText(">>> Reusing recent controller preflight result.");
-        ui->text_output->appendPlainText(">>> Controller preflight passed. Opening persistent session...");
+        if (isCiscoMode) ui->text_output->appendPlainText(">>> Reusing recent controller preflight result.");
         QMetaObject::invokeMethod(persistentSessionManager, "connectPersistent", Qt::QueuedConnection,
             Q_ARG(QString, ip),
             Q_ARG(QString, user),
             Q_ARG(QString, pass),
-            Q_ARG(bool, isCiscoMode));
+            Q_ARG(bool, isCiscoMode), Q_ARG(bool, deployOptions.keyboardInteractive));
         return;
     }
 
-    ui->text_output->appendPlainText(">>> Verifying controller reachability and host trust...");
+    if (isCiscoMode) ui->text_output->appendPlainText(">>> Verifying controller reachability and host trust...");
     this->statusBar()->showMessage("Checking controller reachability and host trust...", 10000);
 
     auto trustResult = std::make_shared<HostTrustProbeResult>();
@@ -5674,17 +5778,19 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
                 controllerTrustThread = nullptr;
             trustThread->deleteLater();
 
-            auto restoreConnectUi = [this, isCiscoMode]() {
+            auto restoreConnectUi = [this, isCiscoMode](const QString &error) {
+                clearTrustedControllerPreflightCache();
+                stationsConnecting = false;
                 pendingAutoCiscoWlanIdSelection = false;
                 ui->btn_test_ssh->setEnabled(true);
                 updateCiscoConnectionUi();
-                this->statusBar()->showMessage(isCiscoMode ? "Cisco connection cancelled." : "SSH test cancelled.", 5000);
+                statusBar()->showMessage("SSH connection cancelled.", 5000);
+                if (isCiscoMode) appendOutputText(">>> ERROR: " + error, "Deployment console");
+                else if (!error.isEmpty()) QMessageBox::warning(this, "Stations SSH", error);
             };
 
             if (!trustResult->errorMessage.isEmpty()) {
-                clearTrustedControllerPreflightCache();
-                appendOutputText(">>> ERROR: " + trustResult->errorMessage, "Deployment console");
-                restoreConnectUi();
+                restoreConnectUi(trustResult->errorMessage);
                 return;
             }
 
@@ -5701,28 +5807,24 @@ void ACS_Wynn_Builder::on_btn_test_ssh_clicked() {
                 trustPrompt.exec();
 
                 if (trustPrompt.clickedButton() != trustButton) {
-                    clearTrustedControllerPreflightCache();
-                    appendOutputText(">>> ERROR: Host trust was cancelled.", "Deployment console");
-                    restoreConnectUi();
+                    restoreConnectUi(isCiscoMode ? "Host trust was cancelled." : "");
                     return;
                 }
 
                 QString trustError;
                 if (!saveTrustedHost(ip, user, deployOptions, trustResult->fingerprint, &trustError)) {
-                    clearTrustedControllerPreflightCache();
-                    appendOutputText(">>> ERROR: " + trustError, "Deployment console");
-                    restoreConnectUi();
+                    restoreConnectUi(trustError);
                     return;
                 }
             }
 
             rememberTrustedControllerPreflight(ip, user, deployOptions);
-            ui->text_output->appendPlainText(">>> Controller preflight passed. Opening persistent session...");
+            if (isCiscoMode) ui->text_output->appendPlainText(">>> Controller preflight passed. Opening persistent session...");
             QMetaObject::invokeMethod(persistentSessionManager, "connectPersistent", Qt::QueuedConnection,
                 Q_ARG(QString, ip),
                 Q_ARG(QString, user),
                 Q_ARG(QString, pass),
-                Q_ARG(bool, isCiscoMode));
+                Q_ARG(bool, isCiscoMode), Q_ARG(bool, deployOptions.keyboardInteractive));
         });
     controllerTrustThread->start();
 }
@@ -5839,6 +5941,7 @@ void ACS_Wynn_Builder::on_btn_reset_clicked() {
 }
 
 void ACS_Wynn_Builder::on_btn_wizard_clicked() {
+    if (stationsConnecting || controllerDeploying) return;
     QWizard wizard(this);
     wizard.setWindowTitle((modeTabs && modeTabs->currentIndex() == 1)
         ? "Cisco Deployment Wizard"
@@ -5971,6 +6074,7 @@ void ACS_Wynn_Builder::on_siteTabs_currentChanged(int index) {
     ui->label_role->setBuddy(roleField);
     ui->entry_role->setVisible(index == WynnEncore);
     stationsRole->setVisible(index == Stations);
+    updateStationsConnectionUi();
     towersRole->setVisible(index == WynnTowers);
     if (index == WynnEncore) {
         ui->entry_role->setText(arubaWynnRole.isEmpty() ? target.role : arubaWynnRole);

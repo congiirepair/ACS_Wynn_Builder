@@ -116,6 +116,7 @@ struct DeploymentOptions {
     bool sendInitialEnter = false;
     bool useCiscoShellLogin = false;
     bool testOnly = false;
+    bool keyboardInteractive = false;
 };
 
 // ====================================================
@@ -189,7 +190,7 @@ public:
     explicit ControllerSessionManager(QObject* parent = nullptr);
     ~ControllerSessionManager();
 public slots:
-    void connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode);
+    void connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode, bool keyboardInteractive = false);
     void disconnectPersistent();
     void deployPersistent(QString script);
     void checkWlanIdsPersistent();
@@ -206,6 +207,7 @@ private:
     ssh_channel channel = nullptr;
     bool connected = false;
     bool currentCiscoMode = false;
+    bool currentKeyboardInteractive = false;
     QString currentIp;
     QString currentUser;
     QString currentPassword;
@@ -369,6 +371,7 @@ public:
     ACS_Wynn_Builder(QWidget* parent = nullptr);
     ~ACS_Wynn_Builder();
     bool hasActiveCiscoSession() const;
+    bool stationsInteractiveLogin(const QString &ip) const;
     // Reuse is keyed on the resolved controller, never on the mode alone: an open
     // socket to the previous site's controller must not be handed a script that
     // was built for the site the user has since switched to.
@@ -498,6 +501,11 @@ private:
     QString arubaWynnRole;
     QComboBox* towersRole = nullptr;
     QComboBox* stationsRole = nullptr;
+    QComboBox* stationsAuth = nullptr;
+    QPushButton* stationsConnect = nullptr;
+    bool stationsConnecting = false;
+    bool controllerDeploying = false;
+    void updateStationsConnectionUi();
     QString selectedArubaRole() const;
 #ifndef ACS_ROOM_WORKFLOW
     QComboBox* towersAction = nullptr;
