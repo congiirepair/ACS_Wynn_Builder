@@ -252,6 +252,8 @@ class ReportWindow final : public QDialog {
     bool choosingRun = false;
     QJsonArray deleteQueue, sentRuns;
     bool confirmPrompt=false;
+    bool applyingRemoval=false;
+    int reviewPolls=0;
     int readRetries = 0;
     QString reportPhase;
     int steps = 0;
@@ -369,12 +371,14 @@ class ReportWindow final : public QDialog {
         deleteQueue=remaining;
         for (const auto &run:batch) sentRuns.append(run);
         mode=Mode::Delete;
+        applyingRemoval=false;
+        reviewPolls=0;
         draft={{"runs",batch}};
         confirmPrompt=true;
-        busy("Deleting selected reports…");
+        busy("Checking deletion with AirWave…");
         run("deleteRuns");
         const int request=++pageRequest;
-        QTimer::singleShot(15000,this,[this,request]{
+        QTimer::singleShot(30000,this,[this,request]{
             if (mode==Mode::Delete && pageRequest==request) {
                 deleteQueue={};
                 verifyRemoval();
@@ -601,14 +605,27 @@ class ReportWindow final : public QDialog {
         if (mode==Mode::Delete) {
             confirmPrompt=false;
             if (page=="deleteSent") {
-                const int request=pageRequest;
-                QTimer::singleShot(1500,this,[this,request]{ if (request==pageRequest) verifyRemoval(); });
+                later("checkDelete",200);
+            } else if (!applyingRemoval && page=="awaitReview") {
+                // Older pages can complete immediately. Only re-read the
+                // page while waiting for a delayed confirmation panel.
+                if (++reviewPolls<=12) later("checkDelete",400);
+                else verifyRemoval();
+            } else if (!applyingRemoval && page=="reviewMatched") {
+                applyingRemoval=true;
+                busy("Applying report deletion…");
+                run("applyDelete");
+            } else if (applyingRemoval && page=="applySent") {
+                const int current=generation;
+                QTimer::singleShot(1500,this,[this,current]{ if (current==generation) verifyRemoval(); });
             } else {
                 deleteQueue={};
                 sentRuns={};
                 mode=Mode::Idle;
                 hidePages();
-                status->setText(reason=="deleteControl" ?
+                status->setText(reason=="deleteReview" ?
+                    "AirWave’s confirmation didn’t match the selected runs. Apply was not clicked." :
+                    reason=="deleteControl" ?
                     "AirWave’s Delete control was unavailable. Check Generated reports." :
                     "Couldn’t verify the selected runs. Check Generated reports.");
                 generated->show();
@@ -1246,8 +1263,15 @@ class ReportWindow final : public QDialog {
                 BOOL ok = FALSE;
                 args->get_IsSuccess(&ok);
                 if (self->mode==Mode::Delete) {
-                    if (!ok) self->deleteQueue={};
-                    QTimer::singleShot(0,self,[self]{ if (self) self->verifyRemoval(); });
+                    self->confirmPrompt=false;
+                    if (ok && !self->applyingRemoval) self->later("checkDelete",100);
+                    else {
+                        if (!ok) self->deleteQueue={};
+                        const int current=self->generation;
+                        QTimer::singleShot(500,self,[self,current]{
+                            if (self && self->generation==current) self->verifyRemoval();
+                        });
+                    }
                     return S_OK;
                 }
                 if (self->mode==Mode::Preview) return S_OK;

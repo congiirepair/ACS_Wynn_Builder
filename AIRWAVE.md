@@ -32,7 +32,9 @@ Check the boxes beside the finished runs you want to remove. **Delete selected**
 
 Review the title, user, dates, generation time and ID of every run before choosing **Delete from AirWave**. This removes the selected outputs for everyone with access. Saved definitions and downloaded copies stay in place. AirWave applies the signed-in account’s permissions, including for reports created by other users.
 
-The app reloads the list, verifies each selected row and uses the Generated page’s own delete control. It checks the list again between batches. A multi-page deletion can partially complete. If a control, permission or result cannot be verified, check the list manually before trying again. The app does not automatically repeat a deletion.
+The app reloads the list, verifies each selected row and clicks **Delete** on the Generated page. If AirWave opens a confirmation page or panel, the app checks its list against the reviewed batch before clicking **Apply Changes Now**. The IDs must match. A name alone is accepted only when it identifies one run in the loaded list. If AirWave shows repeated names without IDs, check the runs directly in AirWave.
+
+The app checks the list again between batches. A multi-page deletion can partially complete. If a control, permission or result cannot be verified, refresh and check the list manually before trying again. The app does not automatically repeat a deletion.
 
 ## Widget selection
 
@@ -60,7 +62,7 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-Run all eleven browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
+Run the browser checks below. Each uses synthetic credentials and WebView2 responses served from memory.
 
 | Arguments to TowersChecks | Coverage |
 | --- | --- |
@@ -73,7 +75,9 @@ Run all eleven browser checks. Each uses synthetic credentials and WebView2 resp
 | `--airwave-smoke --paged-report --single-report --catalog-report` | Refresh two pages, skip pending and off-site links, distinguish duplicate runs by ID, open a teammate’s PDF twice and close it by button and X in one session with zero submissions |
 | `--airwave-smoke --paged-report --single-report --missing-report` | Follow an unfamiliar confirmation page with a fresh list request, then fall back to the filtered list and open the chosen run with one submission |
 | `--airwave-smoke --paged-report --single-report --leave-pending` | Leave an active pending lookup and open the selected result without replaying the submission |
-| `--airwave-smoke --paged-report --single-report --delete-reports` | Cancel, clear filtered selections and remove only the reviewed IDs across pages while preserving pending and unchecked duplicates |
+| `--airwave-smoke --paged-report --single-report --delete-reports` | Cancel, clear filtered selections and check the Apply Changes Now list by ID and unique name across two pages. Preserve pending and unchecked duplicate runs. |
 | `--airwave-smoke --paged-report --single-report --delete-reports --deny-deletion` | Stop when the server keeps a selected run without retrying or proceeding to the next page |
+
+Repeat the deletion check with each of `--inline-delete`, `--direct-delete`, `--wrong-review`, `--duplicate-review` and `--conflict-review` separately. These cover a delayed panel, a direct old-style response, a changed report ID, duplicate names without IDs and a mismatched title paired with a valid ID.
 
 The paged checks use the reserved `stations.invalid` host in the checks build only. Automatic matching excludes stale results and other users’ reports. Manual selection can open any verified report visible to the signed-in account. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

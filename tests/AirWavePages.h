@@ -18,6 +18,12 @@ struct AirWavePages {
     bool leavePending=QCoreApplication::arguments().contains("--leave-pending");
     bool removeTest=QCoreApplication::arguments().contains("--delete-reports");
     bool deniedTest=QCoreApplication::arguments().contains("--deny-deletion");
+    bool directDelete=QCoreApplication::arguments().contains("--direct-delete");
+    bool wrongReview=QCoreApplication::arguments().contains("--wrong-review");
+    bool duplicateReview=QCoreApplication::arguments().contains("--duplicate-review");
+    bool conflictReview=QCoreApplication::arguments().contains("--conflict-review");
+    bool inlineDelete=QCoreApplication::arguments().contains("--inline-delete");
+    int reviews=0;
     int deletes=0;
     bool definitionOpened=false;
     QTimeZone zone{"America/Los_Angeles"};
@@ -40,9 +46,22 @@ struct AirWavePages {
         headers="Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store";
         data="<!doctype html><body><header>Log out operator</header><nav>Reports "
              "<a href='/reports_list'>Generated</a><a href='/definitions'>Definitions</a></nav>";
-        if (removeTest && path=="/reports_list" && method=="POST") {
+        if (removeTest && path=="/reports_list" && method=="POST" && !directDelete && !inlineDelete) {
             const auto expected=deletes==0 ? "remove=402,403" : "remove=404";
-            if (url.query()!=expected || ++deletes>(deniedTest?1:2)) {
+            if (url.query()!=expected || ++reviews!=deletes+1) { code=400; return; }
+            data+="<form method='post' action='/apply'><h2>Delete generated reports</h2>";
+            if (conflictReview) data+="<table><tr><th>ID</th><th>Title</th></tr>"
+                "<tr><td>402</td><td>Wrong title</td></tr><tr><td>403</td><td>Group A</td></tr></table>";
+            else if (wrongReview) data+="<ul><li>Report ID: 402</li><li>Report ID: 405</li></ul>";
+            else if (duplicateReview) data+="<ul><li>Group A</li><li>Group A</li></ul>";
+            else if (!deletes) data+="<table><tr><th>ID</th><th>Title</th></tr>"
+                "<tr><td>403</td><td>Group A</td></tr><tr><td>402</td><td>Group A</td></tr></table>";
+            else data+="<ul><li>Only this run</li></ul>";
+            data+="<input type='submit' value='Apply Changes Now'><button type='button'>Cancel</button></form>";
+        } else if (removeTest && method=="POST" && (path=="/apply" || (directDelete && path=="/reports_list"))) {
+            const auto expected=deletes==0 ? "remove=402,403" : "remove=404";
+            if (wrongReview || duplicateReview || conflictReview || (directDelete && url.query()!=expected) ||
+                (!directDelete && !inlineDelete && reviews!=deletes+1) || ++deletes>(deniedTest?1:2)) {
                 code=400;
                 qWarning("Unexpected removal selection");
                 return;
@@ -83,7 +102,8 @@ struct AirWavePages {
                 "<th>User</th><th>Report Start</th><th>Report End</th></tr>";
             auto row=[&](QByteArray id,QByteArray owner,bool pending=false) {
                 data+="<tr><td><input name='run' type=checkbox value='"+id+"'></td><td>"+(pending?QByteArray("Pending"):stamp)+
-                    "</td><td><a href='/detail?id="+id+"'>Group A</a></td><td>Custom</td><td>SSID Group A</td><td>"+
+                    "</td><td><a href='/detail?id="+id+"'>"+(id=="404" ? "Only this run" : "Group A")+
+                    "</a></td><td>Custom</td><td>SSID Group A</td><td>"+
                     owner+"</td><td>"+start+"</td><td>"+end+"</td></tr>";
             };
             if (!page2) row("401","operator",true);
@@ -93,6 +113,16 @@ struct AirWavePages {
                 row("405","operator");
             }
             data+="</table><button type='submit' onclick=\"return confirm('Delete selected reports?')\">Delete</button></form>";
+            if (inlineDelete) data+=R"html(<script>
+                document.querySelector('button').onclick=function(){
+                    const ids=[...document.querySelectorAll('input:checked')].map(b=>b.value);
+                    setTimeout(()=>document.body.insertAdjacentHTML('beforeend',
+                        '<div role="dialog"><form method="post" action="/apply">Delete reports<ul>'+
+                        ids.map(id=>'<li>Report ID: '+id+'</li>').join('')+
+                        '</ul><button>Apply changes now</button></form></div>'),550);
+                    return false;
+                };
+            </script>)html";
         } else if (path=="/reports_list" && !definitionOpened && !submissions) {
             const bool second=url.query()=="page=2";
             data+=second ? "3-4 of 4 Reports Page 2 of 2" :

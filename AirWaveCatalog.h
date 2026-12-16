@@ -108,10 +108,16 @@ public:
     }
     QJsonArray checked() const {
         QJsonArray items;
+        QHash<QString,int> titles;
+        for (int r=0;r<table->rowCount();++r) ++titles[table->item(r,0)->text()];
         if (!loading) for (int row=0;row<table->rowCount();++row) {
             auto *cell=table->item(row,0);
             if (cell && !table->isRowHidden(row) && cell->checkState()==Qt::Checked &&
-                cell->flags().testFlag(Qt::ItemIsUserCheckable)) items.append(cell->data(Qt::UserRole).toJsonObject());
+                cell->flags().testFlag(Qt::ItemIsUserCheckable)) {
+                auto run=cell->data(Qt::UserRole).toJsonObject();
+                run["uniqueTitle"]=titles.value(cell->text())==1;
+                items.append(run);
+            }
         }
         return items;
     }

@@ -66,6 +66,8 @@ int main(int argc,char **argv) {
         const bool leavePending=app.arguments().contains("--leave-pending");
         const bool removeTest=app.arguments().contains("--delete-reports");
         const bool deniedTest=app.arguments().contains("--deny-deletion");
+        const bool refuseApply=app.arguments().contains("--wrong-review") || app.arguments().contains("--duplicate-review") ||
+            app.arguments().contains("--conflict-review");
         int reviews=0;
         bool leftPending=false,picked=false;
         bool browsed=false,refreshed=false;
@@ -131,12 +133,17 @@ int main(int argc,char **argv) {
             }
             auto *table=dialog->findChild<QTableWidget*>("generatedTable");
             auto *refresh=dialog->findChild<QPushButton*>("refreshReports");
+            if (refuseApply && reviews==2 && dialog->findChild<QPushButton*>("browseReports")->isVisible()) {
+                loaded=status->text().endsWith("Apply was not clicked.");
+                dialog->reject();
+                return;
+            }
             if (removeTest && table->isVisible() && refresh->isEnabled()) {
                 auto *remove=dialog->findChild<QPushButton*>("deleteReports");
                 if (reviews==2) {
-                    loaded=deniedTest ? status->text().startsWith("Deletion unverified") && table->rowCount()==5 :
+                    loaded=!refuseApply && (deniedTest ? status->text().startsWith("Deletion unverified") && table->rowCount()==5 :
                         status->text().endsWith("· 3") && table->rowCount()==2 && table->item(0,6)->text()=="401" &&
-                        table->item(1,6)->text()=="405";
+                        table->item(1,6)->text()=="405");
                     if (!loaded) qWarning()<<status->text()<<table->rowCount();
                     dialog->reject();
                     return;
@@ -284,7 +291,8 @@ int main(int argc,char **argv) {
         reports->click();
         CHECK(tabs->currentIndex()==WynnEncore && retried && denied && attempts==2 && prepared && filled && loaded && rechecked==recover &&
               !window.findChild<QDialog*>("stationsReports"));
-        if (removeTest) puts(deniedTest ? "PASS deletion denial stopped without retry." :
+        if (refuseApply) puts("PASS mismatched or ambiguous confirmation blocked before Apply.");
+        else if (removeTest) puts(deniedTest ? "PASS deletion denial stopped without retry." :
             "PASS cancel, hidden checks cleared, cross-page removal and preserved duplicate and pending runs.");
         else if (missing) puts("PASS unknown landing and missing match returned to filtered list, one submission.");
         else if (leavePending) puts("PASS left pending lookup and opened selected PDF, one submission.");
