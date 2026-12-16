@@ -22,6 +22,12 @@ Chooser slot rules (2.4.0 and newer):
 
 ## Build And Package
 
+For the full Windows release starting with 2.5.11, use the Qt project with `qmake ACS_Wynn_Builder.pro CONFIG+=stable_release` and `nmake` in a clean build directory. Run `setup_airwave.ps1` first if the WebView2 SDK is missing. This profile includes Room WiFi, AirWave Reports, Statistics and the stable startup update check. Keep the QA and release check flags out of the published executable.
+
+Stage the release executable with the matching Qt, SSH and Windows runtime files, WebView2 notices, `ap_groups.json` and `version.txt`. Zip the contents at the archive root. Verify the archive and checksum before publishing. The older Visual Studio packaging commands below do not enable the complete feature set.
+
+### Legacy Visual Studio packages
+
 Run these commands from PowerShell:
 
 ```powershell

@@ -8,6 +8,7 @@
 #endif
 #include "OrderImport.h"
 #include "PasswordField.h"
+#include "ActionButtons.h"
 #include "MidnightWorkspace.h"
 #ifdef ACS_AIRWAVE
 #include "AirWaveReports.h"
@@ -19,6 +20,7 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <QKeyEvent>
+#include <QStyledItemDelegate>
 #include <QMessageBox>
 #include <QTimer>
 #include <QIcon>
@@ -55,18 +57,19 @@ constexpr auto qaSettingsName="ACS Towers Form QA";
 // Intercept image paste before focused editors consume Ctrl+V. Ordinary text
 // and paste events in dialogs stay with the focused control.
 class ScreenshotPasteFilter final : public QObject {
-    QPushButton *button;
+    QAction *action;
+    QWidget *owner;
     std::function<void(const QImage&)> open;
 public:
-    ScreenshotPasteFilter(QPushButton *importButton,std::function<void(const QImage&)> handler)
-        : QObject(importButton),button(importButton),open(std::move(handler)) {}
+    ScreenshotPasteFilter(QWidget *window,QAction *importAction,std::function<void(const QImage&)> handler)
+        : QObject(importAction),action(importAction),owner(window),open(std::move(handler)) {}
     bool eventFilter(QObject *receiver,QEvent *event) override {
         if (event->type()!=QEvent::KeyPress) return false;
         auto *key=static_cast<QKeyEvent*>(event);
         if (!key->matches(QKeySequence::Paste) || QApplication::activeModalWidget()
-            || !button->isVisible() || !button->isEnabled()) return false;
+            || !owner->isVisible() || !action->isEnabled()) return false;
         auto *widget=qobject_cast<QWidget*>(receiver);
-        if (!widget || widget->window()!=button->window()) return false;
+        if (!widget || widget->window()!=owner) return false;
         const auto *clipboard=QApplication::clipboard();
         if (!clipboard->mimeData() || !clipboard->mimeData()->hasImage()) return false;
         if (!key->isAutoRepeat()) open(clipboard->image());
@@ -1916,6 +1919,49 @@ static QFrame* sectionRule() {
 // TREE HELPER
 // ====================================================
 
+// Keep Qt's native checkbox and keyboard handling. Only a left click that
+// starts and ends on the same AP group label adds a new way to toggle it.
+class ApGroupDelegate final : public QStyledItemDelegate {
+    QPersistentModelIndex pressedLabel;
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    bool editorEvent(QEvent *event, QAbstractItemModel *model,
+                     const QStyleOptionViewItem &option, const QModelIndex &index) override {
+        const bool press = event->type() == QEvent::MouseButtonPress;
+        const bool release = event->type() == QEvent::MouseButtonRelease;
+        const bool sameLabel = release && pressedLabel == index;
+        if (press || release || event->type() == QEvent::MouseButtonDblClick)
+            pressedLabel = QModelIndex();
+        if (QStyledItemDelegate::editorEvent(event, model, option, index)) return true;
+        if ((!press && !sameLabel) || !index.parent().isValid() || index.column() != 0 ||
+            !(index.flags() & Qt::ItemIsEnabled) || !(index.flags() & Qt::ItemIsUserCheckable) ||
+            !index.data(Qt::CheckStateRole).isValid()) return false;
+
+        const auto *mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() != Qt::LeftButton) return false;
+        auto opt = option;
+        initStyleOption(&opt, index);
+        auto *style = opt.widget ? opt.widget->style() : QApplication::style();
+        auto label = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget);
+        label.setWidth(qMin(label.width(), opt.fontMetrics.horizontalAdvance(opt.text) + 6));
+        if (!label.contains(mouse->position().toPoint())) return false;
+        if (press) {
+            pressedLabel = index;
+            return false;
+        }
+        const auto state = index.data(Qt::CheckStateRole).toInt();
+        return model->setData(index, state == Qt::Checked ? Qt::Unchecked : Qt::Checked, Qt::CheckStateRole);
+    }
+};
+
+static QTreeWidget *apGroupPicker(QWidget *parent) {
+    auto *tree = new QTreeWidget(parent);
+    tree->setHeaderHidden(true);
+    tree->setItemDelegate(new ApGroupDelegate(tree));
+    return tree;
+}
+
 void addTreeCategory(QTreeWidget* tree, const QString& title,
     const QStringList& items)
 {
@@ -2408,6 +2454,76 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
     emit logMessage(">>> SUCCESS: " + controllerLabel + " controller session is connected and ready to reuse.");
     emit connectionStateChanged(true, isCiscoMode, currentIp, currentUser);
     emit connectFinished(true, controllerLabel + " controller session is connected.");
+}
+
+Statistics::Snapshot ControllerSessionManager::readStatistics(const Statistics::Target &target,
+        const QString &user,const QString &pass) {
+    Statistics::Snapshot result;
+#if defined(ACS_QA_BUILD) || defined(ACS_FORM_CHECKS)
+    Q_UNUSED(target)
+    Q_UNUSED(user)
+    Q_UNUSED(pass)
+    result.error="Offline checks cannot connect to controllers.";
+    return result;
+#else
+    // Never share a deployment shell, its configuration mode or its logs.
+    ControllerSessionManager reader;
+    QObject::connect(&reader,&ControllerSessionManager::connectFinished,[&](bool ok,const QString &message){
+        if (!ok) result.error=message;
+    });
+    reader.connectPersistent(target.ip,user,pass,target.cisco);
+    if (!reader.connected) return result;
+    const auto channel=reader.channel;
+    auto response=[&](const QString &line,QString *out) {
+        if (QThread::currentThread()->isInterruptionRequested()) return false;
+        if (!line.isEmpty() && writeShellLine(channel,line)!=line.toUtf8().size()+1) return false;
+        QByteArray bytes;
+        QElapsedTimer timer;
+        timer.start();
+        qint64 received=0;
+        while (!QThread::currentThread()->isInterruptionRequested() &&
+               timer.elapsed()<120000 && timer.elapsed()-received<45000) {
+            char buf[32768];
+            const int n=ssh_channel_read_nonblocking(channel,buf,sizeof(buf),0);
+            if (n>0) {
+                received=timer.elapsed();
+                bytes.append(buf,n);
+                if (bytes.size()>16*1024*1024 || bytes.right(160).contains("--More--")) return false;
+                continue;
+            }
+            if (n==SSH_ERROR || ssh_channel_is_eof(channel)) return false;
+            if (!bytes.isEmpty() && timer.elapsed()-received>=150) {
+                const auto tail="response\n"+QString::fromUtf8(bytes.right(512));
+                if (tailLooksLikeControllerPrompt(tail) || (!target.cisco && !parseTowersPrompt(tail).node.isEmpty())) {
+                    if (!out) return true;
+                    static const QRegularExpression ansi(R"(\x1b\[[0-9;?]*[A-Za-z])");
+                    *out=QString::fromUtf8(bytes).remove(ansi).remove('\r');
+                    static const QRegularExpression refused(
+                        R"(^[ \t]*(?:%|invalid (?:input|command)|error\b|permission denied|access denied|authorization failed|unknown command))",
+                        QRegularExpression::CaseInsensitiveOption|QRegularExpression::MultilineOption);
+                    return !refused.match(*out).hasMatch() && !out->contains("--More--");
+                }
+            }
+            QThread::msleep(25);
+        }
+        return false;
+    };
+    // Cisco shell sign-in already consumed its prompt.
+    if (!target.cisco && !response({},nullptr)) {
+        result.error="The Aruba controller did not return a ready prompt.";
+        return result;
+    }
+    QStringList replies;
+    for (const auto &command:Statistics::commands(target.cisco)) {
+        QString text;
+        if (!response(command,&text)) {
+            result.error="No complete response to "+command+". Check the connection and command access.";
+            return result;
+        }
+        replies.append(text);
+    }
+    return Statistics::parse(target.cisco,replies);
+#endif
 }
 
 void ControllerSessionManager::deployPersistent(QString script) {
@@ -3002,6 +3118,7 @@ CiscoConnectWizardPage::CiscoConnectWizardPage(ACS_Wynn_Builder* owner, QString 
     statusLabel = new QLabel(this);
     statusLabel->setWordWrap(true);
     connectButton = new QPushButton("Connect", this);
+    connectButton->setObjectName("connectWizard");
 
     registerField("ip*", ipField);
     registerField("user*", userField);
@@ -3165,8 +3282,7 @@ CiscoWizardPage2::CiscoWizardPage2(ApGroupData data, QString title, QWidget* par
     searchBox->setPlaceholderText("Search Cisco AP Groups...");
     layout->addWidget(searchBox);
 
-    apTreeWidget = new QTreeWidget(this);
-    apTreeWidget->setHeaderHidden(true);
+    apTreeWidget = apGroupPicker(this);
     layout->addWidget(apTreeWidget);
 
     connect(searchBox, &QLineEdit::textChanged, [this](const QString& text) {
@@ -3244,8 +3360,7 @@ WizardPage4::WizardPage4(ApGroupData data, QWidget* parent)
     searchBox->setPlaceholderText("Search AP groups");
     l->addWidget(searchBox);
 
-    apTreeWidget = new QTreeWidget(this);
-    apTreeWidget->setHeaderHidden(true);
+    apTreeWidget = apGroupPicker(this);
     l->addWidget(apTreeWidget);
     setLayout(l);
 
@@ -3626,8 +3741,6 @@ void WizardPage6::initializePage() {
         return;
     }
 
-    deployOptions.keyboardInteractive = !deployOptions.useCiscoShellLogin && wizardOwner
-        && field("site").toInt() == Stations && wizardOwner->stationsInteractiveLogin(ip);
     auto startWorkerDeploy = [this, ip, user, pass, script]() {
         SshWorker* worker = new SshWorker(ip, user, pass, script, deployOptions, this);
         connect(worker, &SshWorker::updateLog, this, [this](const QString& msg) {
@@ -3850,7 +3963,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto* actionPanelFrame = new QFrame(this);
     actionPanelFrame->setObjectName("formFooter");
     auto* actions = new QHBoxLayout(actionPanelFrame);
-    actions->setContentsMargins(22, 10, 22, 11);
+    actions->setContentsMargins(22, 4, 22, 8);
     actions->setSpacing(8);
     actions->addWidget(ui->btn_reset);
     actions->addStretch();
@@ -3861,7 +3974,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     auto* outputPanel = new QFrame(this);
     outputPanel->setObjectName("outputPanel");
     auto* outputPanelLayout = new QVBoxLayout(outputPanel);
-    outputPanelLayout->setContentsMargins(14, 9, 14, 11);
+    outputPanelLayout->setContentsMargins(14, 9, 14, 4);
     outputPanelLayout->setSpacing(12);
     auto* outputHeader = new QHBoxLayout;
     outputTitleLabel = new QLabel("Live preview", outputPanel);
@@ -3896,6 +4009,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     outputActions->setContentsMargins(0, 0, 0, 0);
     outputActions->addStretch();
     outputActions->addWidget(ui->btn_deploy);
+    ui->btn_deploy->setAccessibleName("Deploy");
     outputPanelLayout->addWidget(sectionRule());
     outputPanelLayout->addWidget(deployRow);
     connect(ui->text_output, &QPlainTextEdit::textChanged, deployRow, [this, deployRow]() {
@@ -3939,12 +4053,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     ui->gridLayoutSSH->removeWidget(ui->controllerTitle);
     controllerHeading->addWidget(ui->controllerTitle);
     controllerHeading->addWidget(sectionRule(), 1);
-    stationsAuth = new QComboBox(ui->card1);
-    stationsAuth->setObjectName("stationsSshMethod");
-    stationsAuth->setAccessibleName("Stations SSH sign-in method");
-    stationsAuth->setToolTip("SSH sign-in method for Stations Casinos");
-    stationsAuth->addItems({"Password", "Keyboard-interactive"});
-    controllerHeading->addWidget(stationsAuth);
     ui->gridLayoutSSH->addLayout(controllerHeading, 0, 0, 1, 3);
     ui->gridLayoutSSH->setContentsMargins(0, 0, 0, 0);
     ui->gridLayoutSSH->setHorizontalSpacing(12);
@@ -4085,10 +4193,38 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(siteButtons,&QButtonGroup::idClicked,ui->siteTabs,&QTabWidget::setCurrentIndex);
     nav->addWidget(sites);
     nav->addStretch();
-    auto *importOrder=new QPushButton("Import order",toolbar);
+    auto *importOrder=new QAction("Import order",this);
     importOrder->setObjectName("importOrder");
-    importOrder->setIcon(QIcon(":/import.svg"));
-    importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
+    importOrder->setShortcut(QKeySequence("Ctrl+I"));
+    addAction(importOrder);
+    auto *statistics=new QPushButton("Statistics",sites);
+    statistics->setObjectName("statistics");
+    links->addWidget(statistics);
+    connect(statistics,&QPushButton::clicked,this,[this]{
+        if (controllerDeploying || controllerTrustThread || pendingPersistentDeploy || ui->btn_deploy->text()=="Deploying...") {
+            statusBar()->showMessage("Wait for the active deployment to finish.",5000);
+            return;
+        }
+        QList<Statistics::Target> targets;
+        for (int site:{WynnEncore,Stations,WynnTowers})
+            targets.append({siteDisplayName(site)+"  ·  Aruba",apData.target(site).ip,false});
+        targets.append({"Wynn  ·  Cisco",apData.ciscoControllerIp,true});
+        auto trust=[](QWidget *parent,const Statistics::Target &target,const QString &user,QString *error){
+#if defined(ACS_QA_BUILD) || defined(ACS_FORM_CHECKS)
+            Q_UNUSED(parent)
+            Q_UNUSED(target)
+            Q_UNUSED(user)
+            *error="Offline checks cannot connect to controllers.";
+            return false;
+#else
+            DeploymentOptions options;
+            options.useCiscoShellLogin=target.cisco;
+            return ensureTrustedHost(parent,target.ip,user,options,error);
+#endif
+        };
+        Statistics::show(this,targets,modeTabs->currentIndex()==1 ? 3 : ui->siteTabs->currentIndex(),
+                         trust,ControllerSessionManager::readStatistics);
+    });
 #ifdef ACS_AIRWAVE
     auto *reports = new QPushButton("AirWave Reports",sites);
     reports->setObjectName("airWaveReports");
@@ -4123,7 +4259,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         updateLivePreview();
     });
 #endif
-    workspace->setHeaderAction(importOrder,Qt::AlignRight);
     const auto openOrder=[this](const QImage &screenshot){
         const bool cisco=modeTabs->currentIndex()==1;
         const int site=ui->siteTabs->currentIndex();
@@ -4206,8 +4341,8 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             ? "Order applied. Select AP groups manually and verify the VLAN."
             : "Order applied. Verify the selected controller, VLAN and AP groups before generating.",8000);
     };
-    connect(importOrder,&QPushButton::clicked,this,[openOrder]{openOrder({});});
-    qApp->installEventFilter(new ScreenshotPasteFilter(importOrder,openOrder));
+    connect(importOrder,&QAction::triggered,this,[openOrder]{openOrder({});});
+    qApp->installEventFilter(new ScreenshotPasteFilter(this,importOrder,openOrder));
     auto* version = new QLabel("v" + installedVersionLabel(), toolbar);
     version->setObjectName("secondary");
     version->setAlignment(Qt::AlignCenter);
@@ -4631,7 +4766,6 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     connect(persistentSessionManager, &ControllerSessionManager::deployFinished, this,
         [this](bool success, const QString& message) {
             controllerDeploying = false;
-            updateStationsConnectionUi();
             ui->btn_deploy->setEnabled(true);
             ui->btn_deploy->setText("Deploy");
             if (deployProgressBar)
@@ -4721,14 +4855,17 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     workspaceSplitter->addWidget(outputPanel);
     ui->mainLayout->addWidget(workspace,1);
     workspace->content->addWidget(workspaceSplitter, 1);
-    auto syncHeading = [this,workspace,siteButtons,sites] {
+    auto syncHeading = [this,workspace,siteButtons] {
         const bool aruba = modeTabs->currentIndex()==0;
         const int site = ui->siteTabs->currentIndex();
-        sites->setVisible(aruba);
+        for (auto *button:siteButtons->buttons()) button->setVisible(aruba);
         if (auto *button=siteButtons->button(site)) button->setChecked(true);
         workspace->title->setText(aruba ? siteDisplayName(site) : QStringLiteral("Cisco"));
     };
     connect(modeTabs,&QTabBar::currentChanged,this,syncHeading);
+#ifdef ACS_AIRWAVE
+    connect(modeTabs,&QTabBar::currentChanged,reports,[reports](int index){ reports->setVisible(index==0); });
+#endif
     connect(ui->siteTabs,&QTabWidget::currentChanged,this,syncHeading);
     syncHeading();
 #ifdef ACS_ROOM_WORKFLOW
@@ -4738,7 +4875,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
         const bool aruba=modeTabs->currentIndex()==0;
         const bool towers=aruba && ui->siteTabs->currentIndex()==WynnTowers;
         statusBar()->clearMessage();
-        importOrder->setVisible(!towers);
+        importOrder->setEnabled(!towers);
         rooms->setVisible(towers);
         workspaceSplitter->setVisible(!towers);
     };
@@ -4746,7 +4883,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     const auto showWorkspace=[this,importOrder] {
         const bool aruba=modeTabs->currentIndex()==0;
         statusBar()->clearMessage();
-        importOrder->setVisible(!aruba || ui->siteTabs->currentIndex()!=WynnTowers
+        importOrder->setEnabled(!aruba || ui->siteTabs->currentIndex()!=WynnTowers
                                 || towersAction->currentIndex()==NewWlan);
         syncTowersForm();
     };
@@ -4763,7 +4900,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     workspaceSplitter->setSizes({604, 426});
 
     const QList<QWidget*> tabOrder{modeTabs, siteButtons->button(WynnEncore),siteButtons->button(Stations),
-        siteButtons->button(WynnTowers),
+        siteButtons->button(WynnTowers),statistics,
 #ifdef ACS_AIRWAVE
         reports,
 #endif
@@ -4818,7 +4955,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     // Launch-time check. It installs a newer stable release on its own, so every
     // installed copy converges without anyone pressing UPDATE APP. Delayed so the
     // window is on screen and the status line is readable when it fires.
-#if !defined(ACS_QA_BUILD) && !defined(ACS_ROOM_TESTING)
+#if !defined(ACS_QA_BUILD) && !defined(ACS_FORM_CHECKS) && (!defined(ACS_ROOM_TESTING) || defined(ACS_STABLE_RELEASE))
     QTimer::singleShot(1200, this, [this]() { checkForUpdates(false, false, true); });
 #endif
 }
@@ -4981,20 +5118,7 @@ void ACS_Wynn_Builder::appendOutputText(const QString& text, const QString& titl
     ui->text_output->appendPlainText(text);
 }
 
-bool ACS_Wynn_Builder::stationsInteractiveLogin(const QString &ip) const {
-    return stationsAuth && stationsAuth->currentIndex() == 1 && !ip.isEmpty() && ip == apData.stations.ip;
-}
-
-void ACS_Wynn_Builder::updateStationsConnectionUi() {
-    if (!stationsAuth) return;
-    const bool visible = (!modeTabs || modeTabs->currentIndex() == 0) && ui->siteTabs->currentIndex() == Stations;
-    const bool connected = hasActiveControllerSession(false, apData.stations.ip);
-    stationsAuth->setVisible(visible);
-    stationsAuth->setEnabled(!controllerDeploying && !connected);
-}
-
 void ACS_Wynn_Builder::updateCiscoConnectionUi() {
-    updateStationsConnectionUi();
     const bool isCiscoMode = modeTabs && modeTabs->currentIndex() == 1;
     const bool hasCiscoSession = isCiscoMode && ciscoSessionConnected && ciscoSessionIsCiscoMode;
     // A connected session that is logged in to a different controller than the
@@ -5007,6 +5131,7 @@ void ACS_Wynn_Builder::updateCiscoConnectionUi() {
 
     if (ui->btn_test_ssh) {
         ui->btn_test_ssh->setVisible(isCiscoMode);
+        ui->btn_test_ssh->setProperty("destructive", hasCiscoSession);
         ui->btn_test_ssh->setText(hasCiscoSession ? "Disconnect" : "Connect");
     }
     if (btnCheckWlanIds) {
@@ -5196,6 +5321,7 @@ bool ACS_Wynn_Builder::confirmTowersDeployment(bool detach) {
     dialog.setText(details.join("\n"));
     if (groups.size()>5) dialog.setDetailedText(groups.join("\n"));
     auto *apply=dialog.addButton(detach?"Detach WLAN":"Deploy",QMessageBox::AcceptRole);
+    apply->setProperty("destructive", detach);
     if (detach) {
         auto *ownership=new QCheckBox("I confirm ACS owns this WLAN.",&dialog);
         dialog.setCheckBox(ownership);
@@ -5562,7 +5688,6 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
     // so the user has clear visual feedback that something is happening.
     ui->btn_deploy->setEnabled(false);
     controllerDeploying = true;
-    updateStationsConnectionUi();
     ui->btn_deploy->setText("Deploying...");
     this->statusBar()->showMessage(
         isCiscoMode
@@ -5624,7 +5749,6 @@ void ACS_Wynn_Builder::on_btn_deploy_clicked() {
     DeploymentOptions deployOptions;
     deployOptions.sendInitialEnter = isCiscoMode;
     deployOptions.useCiscoShellLogin = isCiscoMode;
-    deployOptions.keyboardInteractive = !isCiscoMode && ui->siteTabs->currentIndex() == Stations && stationsInteractiveLogin(ip);
 
     if (hasFreshTrustedControllerPreflight(ip, user, deployOptions)) {
         ui->text_output->appendPlainText(">>> Reusing recent controller preflight result.");
@@ -6089,7 +6213,6 @@ void ACS_Wynn_Builder::on_siteTabs_currentChanged(int index) {
     ui->label_role->setBuddy(roleField);
     ui->entry_role->setVisible(index == WynnEncore);
     stationsRole->setVisible(index == Stations);
-    updateStationsConnectionUi();
     towersRole->setVisible(index == WynnTowers);
     if (index == WynnEncore) {
         ui->entry_role->setText(arubaWynnRole.isEmpty() ? target.role : arubaWynnRole);
@@ -6235,8 +6358,7 @@ void ACS_Wynn_Builder::showApGroupSelectorDialog(const QString& title, QTreeWidg
     QVBoxLayout* layout = new QVBoxLayout(&dialog);
     QLineEdit* searchBox = new QLineEdit(&dialog);
     searchBox->setPlaceholderText("Search AP groups");
-    QTreeWidget* dialogTree = new QTreeWidget(&dialog);
-    dialogTree->setHeaderHidden(true);
+    QTreeWidget* dialogTree = apGroupPicker(&dialog);
     dialogTree->setAccessibleName("AP groups");
     searchBox->setClearButtonEnabled(true);
     searchBox->setAccessibleName("Search AP groups");
@@ -6295,6 +6417,7 @@ void ACS_Wynn_Builder::showApGroupSelectorDialog(const QString& title, QTreeWidg
 }
 
 void ACS_Wynn_Builder::applyWorkspaceTheme() {
+    ActionButtons::install();
     // Keep native dialogs, menus and scrollbars legible against the dark workspace.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     if (auto* hints = QGuiApplication::styleHints())

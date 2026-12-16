@@ -20,9 +20,14 @@ struct AirWavePages {
     bool deniedTest=QCoreApplication::arguments().contains("--deny-deletion");
     bool directDelete=QCoreApplication::arguments().contains("--direct-delete");
     bool wrongReview=QCoreApplication::arguments().contains("--wrong-review");
+    bool wrongList=QCoreApplication::arguments().contains("--wrong-id-list");
     bool duplicateReview=QCoreApplication::arguments().contains("--duplicate-review");
+    bool formattedReview=QCoreApplication::arguments().contains("--formatted-review");
+    bool mixedReview=QCoreApplication::arguments().contains("--mixed-review");
+    bool multipleApply=QCoreApplication::arguments().contains("--multiple-apply");
     bool conflictReview=QCoreApplication::arguments().contains("--conflict-review");
     bool inlineDelete=QCoreApplication::arguments().contains("--inline-delete");
+    bool applyChanges=QCoreApplication::arguments().contains("--apply-changes");
     int reviews=0;
     int deletes=0;
     bool definitionOpened=false;
@@ -49,18 +54,28 @@ struct AirWavePages {
         if (removeTest && path=="/reports_list" && method=="POST" && !directDelete && !inlineDelete) {
             const auto expected=deletes==0 ? "remove=402,403" : "remove=404";
             if (url.query()!=expected || ++reviews!=deletes+1) { code=400; return; }
-            data+="<form method='post' action='/apply'><h2>Delete generated reports</h2>";
+            if (formattedReview) data+="<h2>Confirm changes</h2><div>Delete the following generated reports:</div>"
+                "<p>Selected items will be permanently removed.</p>";
+            data+="<form method='post' action='/apply'>";
+            if (!formattedReview) data+="<h2>Delete generated reports</h2>";
+            if (mixedReview) data+="<p>Modify devices</p>";
+            if (multipleApply) data+="<button>Apply Changes Now</button>";
             if (conflictReview) data+="<table><tr><th>ID</th><th>Title</th></tr>"
                 "<tr><td>402</td><td>Wrong title</td></tr><tr><td>403</td><td>Group A</td></tr></table>";
             else if (wrongReview) data+="<ul><li>Report ID: 402</li><li>Report ID: 405</li></ul>";
-            else if (duplicateReview) data+="<ul><li>Group A</li><li>Group A</li></ul>";
+            else if (wrongList) data+="<div>Report IDs: 402, 405</div>";
+            else if (formattedReview) data+=deletes ? "<div>1 item</div>" : "<div>2 items</div>";
+            else if (duplicateReview && !deletes) data+="<ul><li>Group A</li><li>Group A</li></ul>";
             else if (!deletes) data+="<table><tr><th>ID</th><th>Title</th></tr>"
                 "<tr><td>403</td><td>Group A</td></tr><tr><td>402</td><td>Group A</td></tr></table>";
             else data+="<ul><li>Only this run</li></ul>";
-            data+="<input type='submit' value='Apply Changes Now'><button type='button'>Cancel</button></form>";
+            if (applyChanges)
+                data+=R"html(<button type="submit" onclick="return confirm('Apply changes?')">Apply Changes</button>)html";
+            else data+="<input type='submit' value='Apply Changes Now'>";
+            data+="<button type='button'>Cancel</button></form>";
         } else if (removeTest && method=="POST" && (path=="/apply" || (directDelete && path=="/reports_list"))) {
             const auto expected=deletes==0 ? "remove=402,403" : "remove=404";
-            if (wrongReview || duplicateReview || conflictReview || (directDelete && url.query()!=expected) ||
+            if (wrongReview || wrongList || mixedReview || multipleApply || conflictReview || (directDelete && url.query()!=expected) ||
                 (!directDelete && !inlineDelete && reviews!=deletes+1) || ++deletes>(deniedTest?1:2)) {
                 code=400;
                 qWarning("Unexpected removal selection");

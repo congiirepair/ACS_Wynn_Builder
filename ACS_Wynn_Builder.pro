@@ -4,6 +4,10 @@ CONFIG -= debug
 QMAKE_CXXFLAGS += /utf-8 /wd4996
 INCLUDEPATH += $$PWD $$PWD/third_party/libssh/include
 LIBS += "$$PWD/third_party/libssh/lib/ssh.lib" windowsapp.lib
+contains(CONFIG, stable_release) {
+    CONFIG += airwave room_testing
+    DEFINES += ACS_STABLE_RELEASE
+}
 contains(CONFIG, airwave) {
     WEBVIEW2 = $$PWD/dist/webview2-1.0.4402.50/build/native
     !exists($$WEBVIEW2/include/WebView2.h): error("Run setup_airwave.ps1 first")
@@ -15,14 +19,15 @@ contains(CONFIG, airwave) {
     RESOURCES += AirWave.qrc
     contains(CONFIG, release_checks)|contains(CONFIG, qa_tests): RESOURCES += tests/AirWaveFixture.qrc
 }
-# The room controls are only compiled into the opt-in prerelease.
+# Keep the same room controls in the full stable and optional packages.
 contains(CONFIG, room_testing) {
     DEFINES += ACS_ROOM_TESTING
     SOURCES += rooms/SuiteWorkflow.cpp rooms/SuitePanel.cpp rooms/SuiteController.cpp
     HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h rooms/SuiteAudit.h
 }
-SOURCES += MidnightWorkspace.cpp OrderImport.cpp OrderOcr.cpp
-HEADERS += PasswordField.h ACS_Wynn_Builder.h MidnightWorkspace.h OrderImport.h
+SOURCES += MidnightWorkspace.cpp OrderImport.cpp OrderOcr.cpp ControllerStatistics.cpp
+HEADERS += ControllerStatistics.h
+HEADERS += PasswordField.h ActionButtons.h ACS_Wynn_Builder.h MidnightWorkspace.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui
 HEADERS += WorkspaceOutput.h
 exists($$PWD/fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Regular.otf) {

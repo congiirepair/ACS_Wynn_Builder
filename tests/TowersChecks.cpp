@@ -47,7 +47,8 @@ int main(int argc,char **argv) {
     auto *remove=window.findChild<QPushButton*>("btn_remove");
     auto *create=window.findChild<QPushButton*>("btn_generate");
     auto *reset=window.findChild<QPushButton*>("btn_reset");
-    auto *imports=window.findChild<QPushButton*>("importOrder");
+    auto *imports=window.findChild<QAction*>("importOrder");
+    CHECK(imports && !window.findChild<QPushButton*>("importOrder"));
     auto *security=window.findChild<QComboBox*>("combo_auth");
     auto *node=window.findChild<QLineEdit*>("entry_path");
     auto *buyout=window.findChild<QFrame*>("buyoutOptionsFrame");
@@ -66,9 +67,10 @@ int main(int argc,char **argv) {
         const bool leavePending=app.arguments().contains("--leave-pending");
         const bool removeTest=app.arguments().contains("--delete-reports");
         const bool deniedTest=app.arguments().contains("--deny-deletion");
-        const bool refuseApply=app.arguments().contains("--wrong-review") || app.arguments().contains("--duplicate-review") ||
+        const bool refuseApply=app.arguments().contains("--wrong-review") || app.arguments().contains("--mixed-review") ||
+            app.arguments().contains("--multiple-apply") || app.arguments().contains("--wrong-id-list") ||
             app.arguments().contains("--conflict-review");
-        int reviews=0;
+        bool deletionStarted=false;
         bool leftPending=false,picked=false;
         bool browsed=false,refreshed=false;
         int pdfCloses=0;
@@ -133,14 +135,14 @@ int main(int argc,char **argv) {
             }
             auto *table=dialog->findChild<QTableWidget*>("generatedTable");
             auto *refresh=dialog->findChild<QPushButton*>("refreshReports");
-            if (refuseApply && reviews==2 && dialog->findChild<QPushButton*>("browseReports")->isVisible()) {
+            if (refuseApply && deletionStarted && dialog->findChild<QPushButton*>("browseReports")->isVisible()) {
                 loaded=status->text().endsWith("Apply was not clicked.");
                 dialog->reject();
                 return;
             }
             if (removeTest && table->isVisible() && refresh->isEnabled()) {
                 auto *remove=dialog->findChild<QPushButton*>("deleteReports");
-                if (reviews==2) {
+                if (deletionStarted) {
                     loaded=!refuseApply && (deniedTest ? status->text().startsWith("Deletion unverified") && table->rowCount()==5 :
                         status->text().endsWith("· 3") && table->rowCount()==2 && table->item(0,6)->text()=="401" &&
                         table->item(1,6)->text()=="405");
@@ -151,23 +153,17 @@ int main(int argc,char **argv) {
                 if (table->rowCount()!=5 || table->item(0,0)->data(Qt::CheckStateRole).isValid()) {
                     dialog->reject(); return;
                 }
-                if (!reviews) {
-                    auto *query=dialog->findChild<QLineEdit*>("searchReports");
-                    table->item(1,0)->setCheckState(Qt::Checked);
-                    query->setText("teammate");
-                    if (remove->isEnabled()) { dialog->reject(); return; }
-                    query->clear();
-                }
+                auto *query=dialog->findChild<QLineEdit*>("searchReports");
+                table->item(1,0)->setCheckState(Qt::Checked);
+                query->setText("teammate");
+                if (remove->isEnabled()) { dialog->reject(); return; }
+                query->clear();
                 for (int row=1;row<=3;++row) table->item(row,0)->setCheckState(Qt::Checked);
                 if (!remove->isEnabled() || !remove->text().contains("(3)")) { dialog->reject(); return; }
-                QTimer::singleShot(50,dialog,[&,dialog]{
-                    if (auto *review=dialog->findChild<QDialog*>("reviewReportRemoval")) {
-                        if (++reviews==1 || review->findChild<QListWidget*>()->count()!=3) review->reject();
-                        else review->findChild<QPushButton*>("confirmDeleteReports")->click();
-                    }
-                });
+                deletionStarted=true;
                 filled=true;
                 remove->click();
+                if (remove->isEnabled() || table->isVisible()) { dialog->reject(); return; }
                 return;
             }
             if ((missing || leavePending) && filled) {
@@ -293,7 +289,7 @@ int main(int argc,char **argv) {
               !window.findChild<QDialog*>("stationsReports"));
         if (refuseApply) puts("PASS mismatched or ambiguous confirmation blocked before Apply.");
         else if (removeTest) puts(deniedTest ? "PASS deletion denial stopped without retry." :
-            "PASS cancel, hidden checks cleared, cross-page removal and preserved duplicate and pending runs.");
+            "PASS one Delete selected click, hidden checks cleared, cross-page removal and preserved duplicate and pending runs.");
         else if (missing) puts("PASS unknown landing and missing match returned to filtered list, one submission.");
         else if (leavePending) puts("PASS left pending lookup and opened selected PDF, one submission.");
         else if (catalogTest) puts("PASS selected duplicate run, closed PDF by button and X, reopened in one session with zero submissions.");
@@ -316,6 +312,126 @@ int main(int argc,char **argv) {
 #else
     CHECK(!reports);
 #endif
+    auto *stats=window.findChild<QPushButton*>("statistics");
+    CHECK(stats && stats->isVisible() && !stats->isCheckable());
+    CHECK(imports->shortcut()==QKeySequence("Ctrl+I"));
+    CHECK(Statistics::commands(false)==QStringList({"no paging","cd /mm","show ap database-summary","show ap essid"}));
+    CHECK(Statistics::commands(true)==QStringList({"config paging disable","show ap join stats summary all","show wlan summary","show client summary"}));
+    const QString apSummary="AP Database Summary\nAP Mode   Total Up   Total Down   Total Upgrading\nAccess Points   125  3   0\nAir Monitors   20  5  0\n";
+    const QString essids="ESSID Summary\nESSID  APs  MBSSID Tx BSS  Clients  VLAN(s)  Encryption\n"
+        "------------------  ---  -------------  -------  -------  ----------\n"
+        "Summit Guest        124  120            63       310      Open\n"
+        "Summit Crew         20   0              22       312      WPA2 PSK AES\n"
+        "Meeting Room 601    4    0              15       311      WPA2 PSK AES\n"
+        "Event 2             1    0              0        321      Open\nNum ESSID:4\n";
+    const auto statsAruba=Statistics::parse(false,{"","",apSummary,essids});
+    CHECK(statsAruba.complete() && statsAruba.online==125 && statsAruba.offline==3);
+    CHECK(statsAruba.clients==100 && statsAruba.wlans==4 && statsAruba.networks.value("Meeting Room 601").clients==15);
+    CHECK(statsAruba.networks.value("Summit Guest").aps==124 && statsAruba.share(22)==22);
+    const auto oldAruba=Statistics::parse(false,{"","",apSummary,
+        "ESSID APs Clients VLAN(s) Encryption\nGuest WiFi 12 2 80 Open\nNum ESSID:1\n"});
+    CHECK(oldAruba.complete() && oldAruba.networks.value("Guest WiFi").clients==2);
+    CHECK(!Statistics::parse(false,{"","",apSummary,QString(essids).replace("Num ESSID:4","Num ESSID:5")}).complete());
+    const auto empty=Statistics::parse(false,{"","",apSummary,"Num ESSID:0\n"});
+    CHECK(empty.complete() && empty.share(0)==0 && empty.networks.isEmpty());
+    const QString joins="Number of APs........ 2\n"
+        "02:00:00:00:00:01 02:00:00:00:00:03 Ballroom 192.0.2.1 Joined\n"
+        "02:00:00:00:00:02 02:00:00:00:00:04 Lobby 192.0.2.2 Not joined\n";
+    const QString wlanList="Number of WLANs..... 3\n"
+        "4   profile a / Team WiFi      Enabled   management   none\n"
+        "5   profile b / Team WiFi      Enabled   management   none\n"
+        "9   staff / Private 2          Disabled  management   none\n";
+    const QString ciscoClients="Number of Clients..... 2\nMAC Address AP Name Status WLAN Auth Protocol Port\n"
+        "02:11:11:11:11:01 AP one Associated 4 Yes 802.11a 1\n"
+        "02:11:11:11:11:02 AP two Associated 5 No 802.11a 1\n";
+    const auto statsCisco=Statistics::parse(true,{"",joins,wlanList,ciscoClients});
+    CHECK(statsCisco.complete() && statsCisco.online==1 && statsCisco.offline==1 && statsCisco.wlans==3);
+    CHECK(statsCisco.networks.size()==2 && statsCisco.networks.value("Team WiFi").clients==2);
+    CHECK(statsCisco.networks.value("Private 2").clients==0 && statsCisco.share(2)==100);
+    CHECK(!Statistics::parse(true,{"",joins,wlanList,QString(ciscoClients).replace("4 Yes","3 Yes")}).complete());
+    CHECK(!Statistics::parse(true,{"",joins,wlanList,QString(ciscoClients).replace("..... 2","..... 3")}).complete());
+    CHECK(!Statistics::parse(true,{"",QString(joins).replace(".... 2",".... 4"),wlanList,ciscoClients}).complete());
+    for (int i=0;i<4;++i) {
+        mode->setCurrentIndex(i==3 ? 1 : 0);
+        if (i!=3) tabs->setCurrentIndex(i);
+        app.processEvents();
+        const int active=tabs->currentIndex();
+        bool valid=false;
+        QTimer::singleShot(0,&window,[&]{
+            auto *panel=window.findChild<QDialog*>("statisticsPanel");
+            if (!panel) return;
+            auto *picker=panel->findChild<QComboBox*>("statisticsController");
+            auto *password=panel->findChild<QLineEdit*>("statisticsPassword");
+            valid=picker && picker->currentIndex()==i && picker->count()==4 && password &&
+                password->echoMode()==QLineEdit::Password;
+            if (valid) {
+                if (!i) panel->grab().save("stats-login.png");
+                password->setText("synthetic");
+                picker->setCurrentIndex((i+1)%4);
+                valid=password->text().isEmpty() && tabs->currentIndex()==active;
+            }
+            panel->reject();
+        });
+        stats->click();
+        CHECK(valid && tabs->currentIndex()==active && mode->currentIndex()==(i==3?1:0));
+    }
+    mode->setCurrentIndex(0);
+    tabs->setCurrentIndex(WynnEncore);
+    snap("stats-nav");
+    bool filtered=false,checkedCiscoStats=false;
+    std::atomic<int> ciscoReads{0};
+    int stage=0,statsTicks=0;
+    QTimer pollStats;
+    QObject::connect(&pollStats,&QTimer::timeout,&window,[&] {
+        auto *panel=window.findChild<QDialog*>("statisticsPanel");
+        if (!panel) return;
+        auto *table=panel->findChild<QTableWidget*>("statisticsNetworks");
+        if (stage==0) {
+            panel->findChild<QLineEdit*>("statisticsUser")->setText("operator");
+            panel->findChild<QLineEdit*>("statisticsPassword")->setText("offline");
+            ++stage;
+            panel->findChild<QPushButton*>("viewStatistics")->click();
+        } else if (table->isVisible() && table->rowCount()==4 && stage==1) {
+            panel->grab().save("stats-result.png");
+            auto *query=panel->findChild<QLineEdit*>("statisticsSearch");
+            query->setText("room 60");
+            filtered=table->isRowHidden(0) && !table->isRowHidden(2) && table->item(2,3)->text()=="15.0%";
+            ++stage;
+            panel->findChild<QPushButton*>("refreshStatistics")->click();
+        } else if (stage==2 && panel->findChild<QPushButton*>("refreshStatistics")->isEnabled()) {
+            filtered=filtered && table->isRowHidden(0) && !table->isRowHidden(2);
+            panel->findChild<QComboBox*>("statisticsController")->setCurrentIndex(1);
+            filtered=filtered && !table->isVisible() && table->rowCount()==0;
+            ++stage;
+            panel->findChild<QLineEdit*>("statisticsUser")->setText("second");
+            panel->findChild<QLineEdit*>("statisticsPassword")->setText("offline");
+            panel->findChild<QPushButton*>("viewStatistics")->click();
+        } else if (stage==3 && table->isVisible() && table->rowCount()==2) {
+            checkedCiscoStats=table->item(0,0)->text()=="Team WiFi" && table->item(0,1)->text()=="4, 5"
+                && table->item(0,3)->text()=="100.0%";
+            panel->grab().save("stats-cisco.png");
+            ++stage;
+            panel->findChild<QPushButton*>("refreshStatistics")->click();
+        } else if (stage==4 && panel->findChild<QLineEdit*>("statisticsPassword")->isVisible()) {
+            checkedCiscoStats=checkedCiscoStats && !table->isVisible() && !table->rowCount()
+                && panel->findChild<QLineEdit*>("statisticsPassword")->text().isEmpty()
+                && panel->findChild<QLabel*>("statisticsStatus")->text()=="No response";
+            ++stage;
+            panel->reject();
+        } else if (++statsTicks>180) panel->reject();
+    });
+    pollStats.start(25);
+    Statistics::show(&window,{{"Wynn & Encore  ·  Aruba","192.0.2.1",false},{"Wynn  ·  Cisco","192.0.2.2",true}},0,
+        [](QWidget*,const Statistics::Target &,const QString &,QString*){return true;},
+        [&](const Statistics::Target &target,const QString &user,const QString &){
+            if (!target.cisco) return statsAruba;
+            if (user=="second" && ++ciscoReads==1) return statsCisco;
+            Statistics::Snapshot failed;
+            failed.error="No response";
+            return failed;
+        });
+    pollStats.stop();
+    CHECK(filtered && checkedCiscoStats && stage==5 && ciscoReads==2);
     for (auto size : {QSize(860,560),QSize(1200,740)}) {
         window.resize(size);
         for (int i=0; i<sites.size(); ++i) {
@@ -326,13 +442,15 @@ int main(int argc,char **argv) {
 #ifdef ACS_AIRWAVE
             CHECK(reports->isVisible() && reports->parentWidget()==sites.at(WynnTowers)->parentWidget());
             CHECK(reports->fontMetrics().horizontalAdvance(reports->text())<reports->width());
-            CHECK(reports->geometry().top()>sites.at(WynnTowers)->geometry().bottom());
+            CHECK(stats->geometry().top()>sites.at(WynnTowers)->geometry().bottom());
+            CHECK(reports->geometry().top()>stats->geometry().bottom());
 #endif
         }
         mode->setCurrentIndex(1);
         app.processEvents(); app.processEvents();
         CHECK(checkWorkspace(window,"Cisco") && !sites.first()->isVisible());
         CHECK(!reports || !reports->isVisible());
+        CHECK(stats->isVisible());
         mode->setCurrentIndex(0);
         sites.first()->click();
     }
@@ -364,12 +482,12 @@ int main(int argc,char **argv) {
     };
     CHECK(checkVisibility(psk,true));
     CHECK(checkVisibility(window.findChild<QLineEdit*>("entry_ssh_pass"),false));
-    CHECK(!action->isVisible() && !group->isVisible() && imports->isVisible());
+    CHECK(!action->isVisible() && !group->isVisible() && imports->isEnabled());
     tabs->setCurrentIndex(WynnTowers);
     snap("towers");
     CHECK(window.findChild<QLineEdit*>("entry_ip")->text()=="172.25.121.132");
     CHECK(node->isReadOnly() && node->text()=="/md/WYNN-ENCORE");
-    CHECK(!buyout->isVisible() && imports->isVisible() && action->isVisible() && group->isVisible());
+    CHECK(!buyout->isVisible() && imports->isEnabled() && action->isVisible() && group->isVisible());
     CHECK(role->count()==4 && role->currentText()=="50Mbps-Per-User");
     CHECK(!deploy->isEnabled() && ssid->isVisible() && !existing->isVisible());
     const auto tree=tabs->widget(WynnTowers)->findChild<QTreeWidget*>();
@@ -609,7 +727,7 @@ int main(int argc,char **argv) {
     action->setCurrentIndex(LinkWlan);
     group->setText("OpenAI");
     existing->setText("Hotel-Services");
-    CHECK(existing->isVisible() && !ssid->isVisible() && !imports->isVisible());
+    CHECK(existing->isVisible() && !ssid->isVisible() && !imports->isEnabled());
     auto link=generate();
     CHECK(link.contains("virtual-ap \"Hotel-Services\"") && !link.contains("wlan virtual-ap") && !link.contains("aaa profile"));
     remove->click();
@@ -634,13 +752,36 @@ int main(int argc,char **argv) {
         search->setText("acs_office");
         auto *entry=list->topLevelItem(0)->child(0);
         if (entry->isHidden() || entry->text(0)!="ACS_Office") {dialog->reject();return;}
-        entry->setCheckState(0,Qt::Checked);
+        // Use the visible picker, including Qt's actual indicator hit box.
+        const auto clickGroup = [&](QTreeWidgetItem *item, int offset) {
+            list->scrollToItem(item);
+            app.processEvents();
+            const QRect row = list->visualItemRect(item);
+            const QPoint pt(row.left()+offset, row.center().y());
+            for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent ev(type, pt, list->viewport()->mapToGlobal(pt), Qt::LeftButton,
+                               type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(list->viewport(), &ev);
+            }
+            return item->checkState(0);
+        };
+        if (clickGroup(entry->parent(),30) != Qt::Unchecked ||
+            clickGroup(entry,40) != Qt::Checked || clickGroup(entry,40) != Qt::Unchecked ||
+            clickGroup(entry,10) != Qt::Checked || clickGroup(entry,250) != Qt::Checked) {
+            dialog->reject();return;
+        }
+        list->setCurrentItem(entry);
+        QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QApplication::sendEvent(list, &space);
+        if (entry->checkState(0) != Qt::Unchecked || clickGroup(entry,40) != Qt::Checked) {
+            dialog->reject();return;
+        }
         search->setText("60601");
         auto *rooms=list->topLevelItem(2);
         for (int i=0;i<rooms->childCount();++i) {
             auto *child=rooms->child(i);
             if (child->text(0).endsWith("60601") && !child->isHidden()) {
-                child->setCheckState(0,Qt::Checked);pickerWorked=true;
+                pickerWorked = clickGroup(child,40) == Qt::Checked;
             }
         }
         dialog->accept();
@@ -719,17 +860,35 @@ int main(int argc,char **argv) {
     CHECK(ssid->text().isEmpty() && group->text().isEmpty() && existing->text().isEmpty());
     CHECK(role->currentText()=="50Mbps-Per-User" && action->currentIndex()==NewWlan);
     tabs->setCurrentIndex(Stations); snap("stations");
-    auto *sshMethod = window.findChild<QComboBox*>("stationsSshMethod");
     auto *ciscoConnect = window.findChild<QPushButton*>("btn_test_ssh");
-    CHECK(sshMethod && sshMethod->isVisible() && sshMethod->currentText() == "Password");
+    CHECK(!window.findChild<QComboBox*>("stationsSshMethod"));
+    CHECK(ActionButtons::intent(remove) == ActionButtons::Negative);
+    CHECK(ActionButtons::intent(create) == ActionButtons::Positive);
+    CHECK(ActionButtons::intent(deploy) == ActionButtons::Deploy);
+    CHECK(ActionButtons::intent(reset) == ActionButtons::Negative);
+    CHECK(ActionButtons::intent(sites.at(1)) == ActionButtons::Navigation);
+    {
+        QDialogButtonBox box(QDialogButtonBox::Cancel | QDialogButtonBox::Apply | QDialogButtonBox::Save);
+        CHECK(ActionButtons::intent(box.button(QDialogButtonBox::Cancel)) == ActionButtons::Negative);
+        CHECK(ActionButtons::intent(box.button(QDialogButtonBox::Apply)) == ActionButtons::Positive);
+        CHECK(ActionButtons::intent(box.button(QDialogButtonBox::Save)) == ActionButtons::Positive);
+        auto *erase = box.addButton("Delete",QDialogButtonBox::DestructiveRole);
+        CHECK(ActionButtons::intent(erase) == ActionButtons::Negative);
+        auto *cleanup = box.addButton("Confirm cleanup",QDialogButtonBox::AcceptRole);
+        cleanup->setProperty("destructive",true);
+        CHECK(ActionButtons::intent(cleanup) == ActionButtons::Negative);
+        QMessageBox confirm(QMessageBox::Question, "Review", "Apply?", QMessageBox::Yes | QMessageBox::No);
+        CHECK(ActionButtons::intent(qobject_cast<QPushButton*>(confirm.button(QMessageBox::Yes))) == ActionButtons::Positive);
+        CHECK(ActionButtons::intent(qobject_cast<QPushButton*>(confirm.button(QMessageBox::No))) == ActionButtons::Negative);
+    }
+    CHECK(!DeploymentOptions{}.keyboardInteractive);
+    CHECK(deploy->width() == deploy->height() && deploy->accessibleName() == "Deploy");
+    CHECK(remove->isVisible() && create->isVisible() && remove->height() == create->height());
+    CHECK(ssid->palette().color(QPalette::Base) == QColor("#ffffff"));
     CHECK(!window.findChild<QPushButton*>("stationsConnect"));
     CHECK(ciscoConnect && !ciscoConnect->isVisible());
     auto *sshPassword = window.findChild<QLineEdit*>("entry_ssh_pass");
     const auto stationsIp = window.findChild<QLineEdit*>("entry_ip")->text();
-    CHECK(!window.stationsInteractiveLogin(stationsIp));
-    sshMethod->setCurrentIndex(1);
-    CHECK(window.stationsInteractiveLogin(stationsIp) && !window.stationsInteractiveLogin("other.invalid"));
-    sshMethod->setCurrentIndex(0);
     {
         ControllerSessionManager manager;
         QString refusal;
@@ -820,7 +979,7 @@ int main(int argc,char **argv) {
         response = SSH_AUTH_PARTIAL;
         CHECK(authenticateController(nullptr, "example", false, fake).contains("additional verification"));
     }
-    CHECK(!group->isVisible() && imports->isVisible() && buyout->isVisible());
+    CHECK(!group->isVisible() && imports->isEnabled() && buyout->isVisible());
     CHECK(checkVisibility(psk,true));
     auto *stationRole=window.findChild<QComboBox*>("stationsRole");
     auto *wynnRole=window.findChild<QLineEdit*>("entry_role");
@@ -838,12 +997,12 @@ int main(int argc,char **argv) {
         CHECK(manager);
         manager->connectionStateChanged(true, false, stationsIp, "fixture");
         app.processEvents();
-        CHECK(!ciscoConnect->isVisible() && !sshMethod->isEnabled());
+        CHECK(!ciscoConnect->isVisible());
         CHECK(window.hasActiveControllerSession(false, stationsIp, "fixture"));
         CHECK(!window.hasActiveControllerSession(false, stationsIp, "someone-else"));
         manager->connectionStateChanged(false, false, {}, {});
         app.processEvents();
-        CHECK(!ciscoConnect->isVisible() && sshMethod->isEnabled());
+        CHECK(!ciscoConnect->isVisible() && !window.hasActiveControllerSession(false, stationsIp));
         CHECK(out->toPlainText() == reviewed);
     }
     stationRole->setCurrentIndex(1);
@@ -860,14 +1019,15 @@ int main(int argc,char **argv) {
     CHECK(stationRole->currentText()=="50Mbps-Per-User");
     ssid->setText("Guest"); security->setCurrentText("Open");
     tabs->setCurrentIndex(WynnEncore); snap("wynn");
-    CHECK(!sshMethod->isVisible() && !ciscoConnect->isVisible());
+    CHECK(!ciscoConnect->isVisible());
     CHECK(!stationRole->isVisible() && wynnRole->isVisible() && !wynnRole->isReadOnly());
     CHECK(generate().contains("forward-mode tunnel") && !out->toPlainText().contains("ACS_Example"));
     tabs->setCurrentIndex(WynnTowers);
     action->setCurrentIndex(GroupOnly);
     mode->setCurrentIndex(1); snap("cisco",860,560);
     CHECK(ciscoConnect->isVisible() && ciscoConnect->text() == "Connect" && ciscoConnect->isEnabled());
-    CHECK(!action->isVisible() && !group->isVisible() && !deploy->isEnabled() && imports->isVisible());
+    CHECK(ActionButtons::intent(ciscoConnect) == ActionButtons::Positive);
+    CHECK(!action->isVisible() && !group->isVisible() && !deploy->isEnabled() && imports->isEnabled());
     auto *ciscoKey=window.findChild<QLineEdit*>("ciscoPassword");
     CHECK(checkVisibility(ciscoKey,true));
     mode->setCurrentIndex(0); CHECK(action->isVisible() && !remove->isVisible());
@@ -1023,7 +1183,7 @@ int main(int argc,char **argv) {
         for (int siteIndex:QList<int>{WynnEncore,Stations,WynnTowers,3}) {
             if (siteIndex==3) mode->setCurrentIndex(1);
             else tabs->setCurrentIndex(siteIndex);
-            CHECK(imports->isVisible());
+            CHECK(imports->isEnabled());
             bool recognizedPreview=false;
             QTimer poll;
             QElapsedTimer elapsed;
@@ -1162,8 +1322,8 @@ int main(int argc,char **argv) {
     auto *site=tabs;
     auto *output=out;
     reset->click();
-    auto *import=w.findChild<QPushButton*>("importOrder");
-    CHECK(import && import->isVisible());
+    auto *import=w.findChild<QAction*>("importOrder");
+    CHECK(import && import->isEnabled());
     auto *legacy=w.findChild<QCheckBox*>("chk_wynn_legacy");
     auto *expansion=w.findChild<QCheckBox*>("chk_wynn_exp");
     auto *encore=w.findChild<QCheckBox*>("chk_encore_conv");
@@ -1199,7 +1359,7 @@ int main(int argc,char **argv) {
             if (cisco && choice.isEmpty()) dialog->grab().save(room.isEmpty()?"import.png":"import-room.png");
             if(apply && ok) fill->click(); else dialog->reject();
         });
-        import->click();
+        import->trigger();
         QApplication::clipboard()->clear();
         return ok;
     };
@@ -1229,15 +1389,15 @@ int main(int argc,char **argv) {
         QMetaObject::invokeMethod(&w,"on_btn_reset_clicked");
     }
     site->setCurrentIndex(WynnTowers);
-    CHECK(import->isVisible());
+    CHECK(import->isEnabled());
     group->setText("Previous");
     CHECK(tryImport(true,false) && group->text().isEmpty() && hasGroups(0));
     CHECK(tryImport(true,false,"DigiValet-Villa-RM-60601") && hasGroups(0));
     action->setCurrentIndex(LinkWlan);
-    CHECK(!import->isVisible());
+    CHECK(!import->isEnabled());
     action->setCurrentIndex(NewWlan);
     mode->setCurrentIndex(1);
-    CHECK(import->isVisible() && tryImport(true,true));
+    CHECK(import->isEnabled() && tryImport(true,true));
     CHECK(ciscoKey->displayText()==draft.password);
     CHECK(output->toPlainText().contains(draft.company) && output->toPlainText().contains(draft.removal)
           && output->toPlainText().contains(draft.ssid) && !output->toPlainText().contains(draft.password));

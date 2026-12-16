@@ -29,8 +29,8 @@
         (el.onclick || getComputedStyle(el).cursor === "pointer" || el.closest("nav,[role=navigation]"))));
     const words = document.body.innerText;
     const command = request.command;
-    const applyButtons=()=>links.filter(el=>/^apply changes now$/i.test(name(el)) &&
-        el.getAttribute("aria-disabled")!=="true");
+    const applyButtons=()=>links.filter(el=>/^apply\s+changes(?:\s+now)?$/i.test(name(el)) &&
+        !el.matches(":disabled") && el.getAttribute("aria-disabled")!=="true");
     const safeTarget=el=>{
         const raw=el.getAttribute("formaction") || el.form?.getAttribute("action") || el.getAttribute("href");
         if (!raw || raw.startsWith("javascript:")) return true;
@@ -55,52 +55,49 @@
         if (!apply || !safeTarget(apply) || apply.dataset.acsApplied) return stop("deleteReview");
         const operator=words.match(/\bLog\s*out\s+(\S+)/i)?.[1];
         if (operator && wanted.some(run=>run.operator!==operator)) return stop("deleteReview");
+        // The Generated list already verified the exact checked IDs before Delete.
+        // AMP can summarize the batch, repeat titles or put the summary outside the form.
         const dialog=apply.closest('[role=dialog],dialog,.modal,.ui-dialog');
-        const scope=dialog || apply.form || document.body;
+        const scope=dialog || apply.closest("main,[role=main]") || document.body;
         const content=text(scope);
-        if (!/\b(?:delet(?:e|ing|ion)|remov(?:e|ing|al)|confirm (?:the )?changes)\b/i.test(content+" "+words) ||
-            /\/(?:login|report_def|definitions?)\b/i.test(location.pathname)) return stop("deleteReview");
-        if (/\b(?:report definitions?|configure|reboot|pending changes for|delete (?:all|devices?|groups?|folders?)|modify devices?)\b/i.test(content))
+        const selected=new Map(wanted.map(run=>[run.id,run]));
+        const ids=new Set();
+        if (/\/(?:login|report_def|definitions?)\b/i.test(location.pathname) ||
+            /\b(?:configure|reboot|(?:add|delete|modify|remove|update|edit)\s+(?:the\s+)?(?:selected\s+)?(?:all\b|devices?|groups?|folders?|users?|report definitions?)|pending changes for (?:devices?|groups?|folders?))\b/i.test(content))
             return stop("deleteReview");
-        const visible=el=>shown(el) && !el.closest("nav,header,[role=navigation]");
-        const rows=all("tr,li,[data-report-id]",scope).filter(el=>visible(el) &&
-            !el.contains(apply) && !el.querySelector("tr,li,[data-report-id]") &&
-            !(el.matches("tr") && el.querySelector("th") && !el.querySelector("td")) &&
-            !el.querySelector("button,input[type=submit]") && (text(el) || el.dataset.reportId));
-        // Accept a plain text list when each entry occupies one line.
-        const lines=rows.length ? rows.map(row=>{
-            const parts=row.cells ? Array.from(row.cells,text) : [text(row)];
-            const columns=row.cells ? Array.from(row.closest("table").rows[0].cells,text) : [];
-            const idColumn=columns.findIndex(s=>/^(?:report )?id$/i.test(s));
-            const titleColumn=columns.findIndex(s=>/^(?:report )?(?:title|name)$/i.test(s));
-            return {parts,id:row.dataset.reportId,key:parts[idColumn],title:parts[titleColumn]};
-        }) : (scope.innerText||"").split(/\r?\n/).map(s=>s.trim()).filter(s=>s &&
-            !/^(?:apply changes now|cancel|confirm changes|delete (?:the following )?(?:generated )?reports?\s*:?)$/i.test(s))
-            .map(s=>({parts:[s]}));
-        if (!lines.length && command==="checkDelete") return state("awaitReview");
-        if (lines.length!==wanted.length) return stop("deleteReview");
-        const remaining=new Map(wanted.map(run=>[run.id,run]));
-        for (const {parts,id,key,title} of lines) {
-            const values=parts.map(s=>s.replace(/^(?:delete\s+)?(?:generated\s+)?report(?:\s+(?:title|name))?\s*:\s*/i,"")
-                .replace(/^["'](.*)["']$/,"$1").trim()).filter(Boolean);
-            const ids=values.map(s=>s.match(/^(?:(?:report\s+)?id\s*[:#]?\s*|#)([\da-f-]+)$/i)?.[1]).filter(Boolean);
-            if (id) ids.push(id);
-            if (key!==undefined) ids.push(key);
-            // A contradictory numeric ID must never fall back to a title match.
-            for (const value of values)
-                if (value!==title && /^(?:\d+|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value))
-                    ids.push(value);
-            const byTitle=wanted.filter(run=>values.includes(run.title));
-            const byId=wanted.filter(run=>ids.includes(run.id));
-            const run=single(byId) || (!byId.length && !ids.length && single(byTitle));
-            if (!run || !remaining.delete(run.id) || ids.some(key=>key!==run.id) ||
-                (title!==undefined && title!==run.title) ||
-                (title===undefined && byTitle.length && values.includes(run.id) && values.length===1) ||
-                (!byId.length && !run.uniqueTitle) || (byTitle.length && !byTitle.includes(run)))
-                return stop("deleteReview");
+        for (const match of content.matchAll(/\breport\s+(?:ids?\b\s*[:#]?\s*|#\s*)([a-f0-9-]+\b(?:\s*,\s*#?[a-f0-9-]+\b)*)/gi))
+            for (const id of match[1].split(/\s*,\s*#?/)) ids.add(id);
+        for (const el of all("[data-report-id]",scope))
+            if (shown(el) && !el.closest("tr")?.querySelector("input[type=checkbox]")) ids.add(el.dataset.reportId);
+        for (const el of Array.from(apply.form?.elements || [])) {
+            if (el.type==="hidden" && /^(?:generated_)?(?:report|run)_?ids?(?:\[\])?$/i.test(el.name))
+                for (const id of el.value.split(/[,\s]+/).filter(Boolean)) ids.add(id);
         }
-        if (remaining.size) return stop("deleteReview");
-        if (command==="checkDelete") return state("reviewMatched");
+        // Reject explicit contradictions, without treating extra labels or
+        // unlabeled numbers (dates, totals, numeric SSIDs) as run identifiers.
+        for (const table of all("table",scope)) {
+            if (!shown(table) || !table.rows.length || table.querySelector("input[type=checkbox]")) continue;
+            const columns=Array.from(table.rows[0].cells,text);
+            const index=columns.findIndex(s=>/^(?:report )?id$/i.test(s));
+            if (index<0) continue;
+            const title=columns.findIndex(s=>/^(?:report )?(?:title|name)$/i.test(s));
+            for (const row of Array.from(table.rows).slice(1)) {
+                if (!shown(row) || !row.cells[index] || row.cells[index].colSpan>1) continue;
+                const id=text(row.cells[index]).replace(/^#\s*/,"");
+                if (!/^[a-f0-9-]+$/i.test(id)) continue;
+                ids.add(id);
+                const label=row.cells[title] && text(row.cells[title]);
+                if (label && selected.has(id) && label!==selected.get(id).title) return stop("deleteConflict");
+            }
+        }
+        if ([...ids].some(id=>!selected.has(id))) return stop("deleteConflict");
+        const reportAction=/\b(?:delet(?:e|ing|ion)|remov(?:e|ing|al))\s+(?:of\s+)?(?:the\s+)?(?:(?:following|selected|these|\d+)\s+)?(?:generated\s+)?reports?\b|\breports?\s+(?:to be deleted|deletion)\b/i.test(content);
+        const summary=wanted.some(run=>content.includes(run.title)) ||
+            content.split(/[\s,:#]+/).some(part=>selected.has(part));
+        if (!reportAction && !ids.size && !summary && !(location.pathname==="/reports_list" &&
+            /\b(?:confirm changes|delete|remove)\b/i.test(content)))
+            return stop("deleteReview");
+        if (command==="checkDelete") return state("applyReady");
         apply.dataset.acsApplied="1";
         clickHere(apply);
         return state("applySent");

@@ -4,7 +4,7 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 
 ## Technician workflow
 
-1. Connect to the company VPN. In the Aruba sidebar, choose **AirWave Reports** below **Wynn Towers**, then **Stations Casinos**. Use your AirWave credentials in the app's sign-in form. The report controller selection leaves the active deployment site unchanged. Wynn & Encore is unavailable until its separate AirWave service is configured.
+1. Connect to the company VPN. In the Aruba sidebar, choose **AirWave Reports** below **Statistics**, then **Stations Casinos**. Use your AirWave credentials in the app's sign-in form. The report controller selection leaves the active deployment site unchanged. Wynn & Encore is unavailable until its separate AirWave service is configured.
 2. **Generated reports** opens first. Search across the pages available to your account. For an existing run, select its row and choose **Open PDF**, then **Save PDF**. Use **Refresh** to check pending runs. To create a report, choose **New report**.
 3. The app selects **Report Restrictions → SSID → Use selected SSIDs**. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
 4. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
@@ -30,9 +30,9 @@ The [AirWave 8.2.15.2 report API](https://arubanetworking.hpe.com/techdocs/AirWa
 
 Check the boxes beside the finished runs you want to remove. **Delete selected** shows the count. Changing the search clears checks on rows that disappear. Refresh clears the selection. Pending reports and rows without a verified link, unique ID or enabled checkbox cannot be checked.
 
-Review the title, user, dates, generation time and ID of every run before choosing **Delete from AirWave**. This removes the selected outputs for everyone with access. Saved definitions and downloaded copies stay in place. AirWave applies the signed-in account’s permissions, including for reports created by other users.
+Check the title, user, dates, generation time and ID before clicking **Delete selected**. This click permanently removes the checked outputs for everyone with access. There is no second confirmation. Saved definitions and downloaded copies stay in place. AirWave applies the signed-in account’s permissions, including for reports created by other users.
 
-The app reloads the list, verifies each selected row and clicks **Delete** on the Generated page. If AirWave opens a confirmation page or panel, the app checks its list against the reviewed batch before clicking **Apply Changes Now**. The IDs must match. A name alone is accepted only when it identifies one run in the loaded list. If AirWave shows repeated names without IDs, check the runs directly in AirWave.
+The app reloads Generated, verifies each checked run by ID and details, and checks exactly those boxes before clicking **Delete**. If AirWave opens a report deletion page or panel, the app automatically clicks **Apply Changes** or **Apply Changes Now** once for that batch. Repeated names and summary text are fine. A conflicting report ID, a contradictory ID and title pair, an unrelated action or multiple Apply buttons stop the operation.
 
 The app checks the list again between batches. A multi-page deletion can partially complete. If a control, permission or result cannot be verified, refresh and check the list manually before trying again. The app does not automatically repeat a deletion.
 
@@ -75,9 +75,10 @@ Run the browser checks below. Each uses synthetic credentials and WebView2 respo
 | `--airwave-smoke --paged-report --single-report --catalog-report` | Refresh two pages, skip pending and off-site links, distinguish duplicate runs by ID, open a teammate’s PDF twice and close it by button and X in one session with zero submissions |
 | `--airwave-smoke --paged-report --single-report --missing-report` | Follow an unfamiliar confirmation page with a fresh list request, then fall back to the filtered list and open the chosen run with one submission |
 | `--airwave-smoke --paged-report --single-report --leave-pending` | Leave an active pending lookup and open the selected result without replaying the submission |
-| `--airwave-smoke --paged-report --single-report --delete-reports` | Cancel, clear filtered selections and check the Apply Changes Now list by ID and unique name across two pages. Preserve pending and unchecked duplicate runs. |
+| `--airwave-smoke --paged-report --single-report --delete-reports` | Clear filtered selections and use one Delete selected click to apply the checked runs across two pages. Preserve pending and unchecked duplicate runs. |
+| Add `--apply-changes` to the deletion check | Exercise the shorter Apply Changes label and its browser confirmation without a native review dialog. |
 | `--airwave-smoke --paged-report --single-report --delete-reports --deny-deletion` | Stop when the server keeps a selected run without retrying or proceeding to the next page |
 
-Repeat the deletion check with each of `--inline-delete`, `--direct-delete`, `--wrong-review`, `--duplicate-review` and `--conflict-review` separately. These cover a delayed panel, a direct old-style response, a changed report ID, duplicate names without IDs and a mismatched title paired with a valid ID.
+Repeat the deletion check separately with `--inline-delete`, `--direct-delete`, `--duplicate-review` and `--formatted-review`. These cover a delayed panel, immediate deletion, duplicate names without IDs and a summary outside the form. Both `--wrong-review` and `--wrong-id-list` should stop before Apply when AirWave lists an unexpected ID. Check `--conflict-review`, `--mixed-review` and `--multiple-apply` for a contradictory title paired with an ID, unrelated device changes and ambiguous controls.
 
 The paged checks use the reserved `stations.invalid` host in the checks build only. Automatic matching excludes stale results and other users’ reports. Manual selection can open any verified report visible to the signed-in account. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

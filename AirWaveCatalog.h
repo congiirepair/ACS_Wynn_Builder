@@ -90,7 +90,8 @@ public:
         remove=new QPushButton;
         remove->setObjectName("deleteReports");
         remove->setAutoDefault(false);
-        remove->setStyleSheet("QPushButton:enabled { color: #ffb6ae; }");
+        remove->setToolTip("Permanently delete the checked reports from AirWave for everyone. Changes apply immediately.");
+        remove->setAccessibleDescription(remove->toolTip());
         updateDelete();
         actions->addWidget(remove);
         actions->addStretch();
@@ -108,46 +109,16 @@ public:
     }
     QJsonArray checked() const {
         QJsonArray items;
-        QHash<QString,int> titles;
-        for (int r=0;r<table->rowCount();++r) ++titles[table->item(r,0)->text()];
         if (!loading) for (int row=0;row<table->rowCount();++row) {
             auto *cell=table->item(row,0);
             if (cell && !table->isRowHidden(row) && cell->checkState()==Qt::Checked &&
                 cell->flags().testFlag(Qt::ItemIsUserCheckable)) {
-                auto run=cell->data(Qt::UserRole).toJsonObject();
-                run["uniqueTitle"]=titles.value(cell->text())==1;
-                items.append(run);
+                items.append(cell->data(Qt::UserRole).toJsonObject());
             }
         }
         return items;
     }
-    bool confirmRemoval(const QJsonArray &items) {
-        QDialog review(this);
-        review.setObjectName("reviewReportRemoval");
-        review.setWindowTitle("Delete generated reports");
-        auto *body=new QVBoxLayout(&review);
-        auto *warning=new QLabel(QString("Permanently delete %1 from AirWave for everyone?\nSaved report definitions will stay in place.")
-            .arg(items.size()==1 ? QString("this generated report") : QString("these %1 generated reports").arg(items.size())));
-        body->addWidget(warning);
-        auto *runs=new QListWidget;
-        runs->setWordWrap(true);
-        for (const auto &row:items) {
-            const auto item=row.toObject();
-            runs->addItem(QStringList{item["title"].toString(),item["time"].toString(),item["owner"].toString(),
-                "ID "+item["id"].toString()}.join("  ·  ")+"\n"+item["from"].toString()+" – "+item["to"].toString());
-        }
-        body->addWidget(runs);
-        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Cancel);
-        auto *confirm=buttons->addButton("Delete from AirWave",QDialogButtonBox::DestructiveRole);
-        confirm->setObjectName("confirmDeleteReports");
-        confirm->setAutoDefault(false);
-        buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
-        connect(confirm,&QPushButton::clicked,&review,&QDialog::accept);
-        connect(buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject);
-        body->addWidget(buttons);
-        review.resize(620,320);
-        return review.exec()==QDialog::Accepted;
-    }
+
     QJsonObject selected() const {
         const int row=table->currentRow();
         if (loading || row<0 || table->isRowHidden(row) || !table->item(row,0) ||

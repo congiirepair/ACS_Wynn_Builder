@@ -7,7 +7,7 @@
 #include <QThread>
 
 namespace Rooms {
-// Only the separate room testing target can issue reviewed changes.
+// Room moves require the full suite, a live build and the configured Towers target.
 bool Session::canDeploy() const {
 #if defined(ACS_ROOM_TESTING) && !defined(ACS_QA_BUILD)
     return host=="172.25.121.132" && node=="/md/WYNN-ENCORE";

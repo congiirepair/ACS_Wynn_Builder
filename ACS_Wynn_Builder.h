@@ -1,4 +1,5 @@
 #pragma once
+#include "ControllerStatistics.h"
 
 #include <QtWidgets/QMainWindow>
 #include <QWizard>
@@ -189,6 +190,7 @@ class ControllerSessionManager : public QObject {
 public:
     explicit ControllerSessionManager(QObject* parent = nullptr);
     ~ControllerSessionManager();
+    static Statistics::Snapshot readStatistics(const Statistics::Target &target,const QString &user,const QString &pass);
 public slots:
     void connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode, bool keyboardInteractive = false);
     void disconnectPersistent();
@@ -371,7 +373,6 @@ public:
     ACS_Wynn_Builder(QWidget* parent = nullptr);
     ~ACS_Wynn_Builder();
     bool hasActiveCiscoSession() const;
-    bool stationsInteractiveLogin(const QString &ip) const;
     // Reuse is keyed on the resolved controller, never on the mode alone: an open
     // socket to the previous site's controller must not be handed a script that
     // was built for the site the user has since switched to.
@@ -501,9 +502,7 @@ private:
     QString arubaWynnRole;
     QComboBox* towersRole = nullptr;
     QComboBox* stationsRole = nullptr;
-    QComboBox* stationsAuth = nullptr;
     bool controllerDeploying = false;
-    void updateStationsConnectionUi();
     QString selectedArubaRole() const;
 #ifndef ACS_ROOM_WORKFLOW
     QComboBox* towersAction = nullptr;
@@ -524,11 +523,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-#ifdef ACS_ROOM_TESTING
-    const QString CURRENT_VERSION = "2.5.9-towers.12";
-#else
-    const QString CURRENT_VERSION = "2.5.8";
-#endif
+    const QString CURRENT_VERSION = "2.5.11";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);

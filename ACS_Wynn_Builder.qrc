@@ -6,6 +6,7 @@
 		<file>cisco.svg</file>
 		<file alias="defaults/ap_groups.json">ap_groups.json</file>
 		<file alias="chevron.svg">icons/chevron.svg</file>
+		<file alias="chevron-navy.svg">icons/chevron-navy.svg</file>
 		<file alias="tick.svg">icons/tick.svg</file>
 		<file alias="calendar.svg">icons/calendar.svg</file>
 		<file alias="copy.svg">icons/copy.svg</file>

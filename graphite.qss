@@ -57,22 +57,28 @@ QTabBar#modeSwitcher::tab { padding: 6px 13px; border: none; border-radius: 3px;
 QTabBar#modeSwitcher::tab:selected { background: #32445f; color: #ffffff; }
 
 /* Data entry and selection */
-QLineEdit, QComboBox, QTreeWidget, QPlainTextEdit, QListWidget, QComboBox QAbstractItemView {
+QTreeWidget, QPlainTextEdit, QListWidget, QComboBox QAbstractItemView {
     background: #192336; border: 1px solid #495970; border-radius: 4px;
     padding: 5px 9px; selection-background-color: #355881; selection-color: #ffffff;
     placeholder-text-color: #a9abb2;
 }
-QLineEdit, QComboBox { min-height: 21px; }
-QLineEdit#signInUsername, QLineEdit#signInPassword { min-height: 25px; }
-QLineEdit:read-only { background: #172135; border-color: #47494e; color: #dfdfe1; }
-QLineEdit:hover, QComboBox:hover { border-color: #93969c; }
-QLineEdit:focus, QComboBox:focus, QTreeWidget:focus, QPlainTextEdit:focus { border-color: #edf3ff; }
-QLineEdit[fieldInvalid="true"], QLineEdit[fieldInvalid="true"]:focus {
-    background: #392627; border-color: #ff9990;
+QLineEdit, QComboBox {
+    min-height: 21px; background: #ffffff; color: #0b2540;
+    border: 1px solid #bdcfe3; border-radius: 5px; padding: 5px 9px;
+    placeholder-text-color: #586b82; selection-background-color: #005eb8; selection-color: white;
 }
-QLineEdit:disabled, QComboBox:disabled { background: #222428; color: #aaaeb5; border-color: #32445f; }
+QComboBox QLineEdit { border: none; padding: 0; }
+QLineEdit#signInUsername, QLineEdit#signInPassword { min-height: 25px; }
+QLineEdit:read-only { background: #e7eff8; border-color: #bbcee2; color: #23405c; }
+QLineEdit:hover, QComboBox:hover { border-color: #5fbcfe; }
+QLineEdit:focus, QComboBox:focus { border-color: #0093ed; background: #f4fcff; }
+QTreeWidget:focus, QPlainTextEdit:focus { border-color: #edf3ff; }
+QLineEdit[fieldInvalid="true"], QLineEdit[fieldInvalid="true"]:focus {
+    color: #7f1e22; background: #fff4f4; border-color: #ff6e70;
+}
+QLineEdit:disabled, QComboBox:disabled { background: #bfccda; color: #465566; border-color: #96a6bd; }
 QComboBox::drop-down { width: 24px; border: none; }
-QComboBox::down-arrow { image: url(:/chevron.svg); width: 14px; height: 14px; }
+QComboBox::down-arrow { image: url(:/chevron-navy.svg); width: 14px; height: 14px; }
 QComboBox QAbstractItemView { padding: 3px; }
 QComboBox QAbstractItemView::item { min-height: 26px; }
 QCheckBox { color: #e3e2e0; spacing: 7px; padding: 2px 0; }
@@ -105,47 +111,58 @@ QPushButton, QToolButton#removalDateButton {
     border-radius: 4px; padding: 6px 13px; min-height: 20px; font-weight: 700;
 }
 QToolButton#removalDateButton { padding: 6px 9px; }
-QPushButton#btn_deploy { min-width: 68px; }
-QPushButton#btn_generate, QPushButton#btn_generate_cisco { padding: 6px 18px; }
+QPushButton#btn_deploy { min-width: 52px; max-width: 52px; min-height: 52px; max-height: 52px; padding: 0; border: none; }
+QPushButton#btn_remove, QPushButton#btn_generate, QPushButton#btn_generate_cisco {
+    padding: 9px 15px; min-height: 23px;
+}
 QPushButton#btn_update_app, QPushButton#btn_reset, QPushButton#btn_copy {
     color: #d4d4d3; background: transparent; border-color: transparent; padding: 6px 8px;
 }
 QPushButton:hover, QToolButton#removalDateButton:hover, QPushButton#btn_reset:hover,
 QPushButton#btn_update_app:hover, QPushButton#btn_copy:hover { background: #484a50; color: #ffffff; }
 QPushButton:pressed, QToolButton#removalDateButton:pressed { background: #222428; }
-QPushButton#btn_generate:enabled, QPushButton#btn_generate_cisco:enabled,
 QPushButton#applySelection:enabled, QPushButton#applyOrder:enabled,
 QPushButton#readInventory:enabled, QPushButton#reviewOrder:enabled {
     background: #edf3ff; color: #09132a; border-color: #edf3ff;
 }
-QPushButton#btn_generate:enabled:hover, QPushButton#btn_generate_cisco:enabled:hover,
 QPushButton#applySelection:enabled:hover, QPushButton#applyOrder:enabled:hover,
 QPushButton#readInventory:enabled:hover, QPushButton#reviewOrder:enabled:hover { background: #c2e4ff; }
-QPushButton#btn_generate:enabled:pressed, QPushButton#btn_generate_cisco:enabled:pressed,
 QPushButton#applySelection:enabled:pressed, QPushButton#applyOrder:enabled:pressed,
 QPushButton#readInventory:enabled:pressed, QPushButton#reviewOrder:enabled:pressed { background: #93cafa; }
 QPushButton:disabled, QPushButton#btn_update_app:disabled {
     background: #282a2e; color: #a6a8ae; border-color: #3e4045;
 }
 QPushButton:focus, QPushButton#btn_reset:focus, QPushButton#btn_copy:focus, QPushButton#btn_update_app:focus,
-QPushButton#btn_generate:enabled:focus, QPushButton#btn_generate_cisco:enabled:focus,
 QPushButton#applySelection:enabled:focus, QPushButton#applyOrder:enabled:focus,
 QPushButton#readInventory:enabled:focus, QPushButton#reviewOrder:enabled:focus,
 QToolButton#removalDateButton:focus { border-color: #edf6ff; }
 
 /* Room WiFi actions */
 QFrame#roomActions { background: transparent; border: none; }
-QFrame#roomActions QPushButton, QPushButton#siteLink, QPushButton#airWaveReports {
+QFrame#roomActions QPushButton, QPushButton#siteLink, QPushButton#statistics, QPushButton#airWaveReports {
     background: transparent; padding: 8px 5px; text-align: left;
     border: 1px solid transparent; border-radius: 6px; font-size: 14px; font-weight: 500;
 }
 QFrame#roomActions QPushButton { padding: 8px 3px; font-size: 13px; }
-QPushButton#siteLink, QPushButton#airWaveReports { padding-left: 13px; }
-QFrame#roomActions QPushButton:hover, QPushButton#siteLink:hover, QPushButton#airWaveReports:hover { background: rgba(215,233,255,26); }
+QPushButton#siteLink, QPushButton#statistics, QPushButton#airWaveReports { padding-left: 13px; }
+QFrame#roomActions QPushButton:hover, QPushButton#siteLink:hover, QPushButton#statistics:hover, QPushButton#airWaveReports:hover { background: rgba(215,233,255,26); }
 QFrame#roomActions QPushButton:checked, QPushButton#siteLink:checked {
     color: white; background: rgba(197,222,255,42); border-color: rgba(199,226,255,64); font-weight: 700;
 }
-QFrame#roomActions QPushButton:focus, QPushButton#siteLink:focus, QPushButton#airWaveReports:focus { border-color: #b6dfff; }
+QFrame#roomActions QPushButton:focus, QPushButton#siteLink:focus, QPushButton#statistics:focus, QPushButton#airWaveReports:focus { border-color: #b6dfff; }
+QFrame#statisticsSummary {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #123462,stop:1 #132239);
+    border: 1px solid #2a496c; border-radius: 8px;
+}
+QLabel#statisticsValue { font-family: "Montserrat"; font-size: 22px; font-weight: 700; color: white; }
+QTableWidget#statisticsNetworks {
+    background: #101929; alternate-background-color: #142035; color: #eaf2ff;
+    border: 1px solid #34455e; selection-background-color: #21578e; selection-color: white;
+}
+QTableWidget#statisticsNetworks::item { padding: 0 9px; }
+QTableWidget#statisticsNetworks QHeaderView::section {
+    background: #1d2c42; padding: 8px; border: none; border-bottom: 1px solid #405572;
+}
 QFrame#roomActions QPushButton#removeTab { color: #ffb6ae; }
 QPushButton#siteLink:disabled { color: #94a4bb; }
 QPushButton#quickActions { background: transparent; color: #dce5f7; border-color: transparent; }

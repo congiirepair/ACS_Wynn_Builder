@@ -611,8 +611,9 @@ class ReportWindow final : public QDialog {
                 // page while waiting for a delayed confirmation panel.
                 if (++reviewPolls<=12) later("checkDelete",400);
                 else verifyRemoval();
-            } else if (!applyingRemoval && page=="reviewMatched") {
+            } else if (!applyingRemoval && page=="applyReady") {
                 applyingRemoval=true;
+                confirmPrompt=true;
                 busy("Applying report deletion…");
                 run("applyDelete");
             } else if (applyingRemoval && page=="applySent") {
@@ -623,8 +624,10 @@ class ReportWindow final : public QDialog {
                 sentRuns={};
                 mode=Mode::Idle;
                 hidePages();
-                status->setText(reason=="deleteReview" ?
-                    "AirWave’s confirmation didn’t match the selected runs. Apply was not clicked." :
+                status->setText(reason=="deleteConflict" ?
+                    "AirWave listed a conflicting report ID or title. Apply was not clicked." :
+                    reason=="deleteReview" ?
+                    "Couldn’t identify a single report deletion action. Apply was not clicked." :
                     reason=="deleteControl" ?
                     "AirWave’s Delete control was unavailable. Check Generated reports." :
                     "Couldn’t verify the selected runs. Check Generated reports.");
@@ -1308,8 +1311,8 @@ class ReportWindow final : public QDialog {
                 }
                 return S_OK;
             });
-        // Native review already lists every ID. Only accept a single,
-        // recognized Generated-list confirmation during that exact click.
+        // Only answer the expected page prompt during the corresponding
+        // Delete or Apply click for the checked Generated report IDs.
         auto prompt=Callback<ICoreWebView2ScriptDialogOpeningEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2ScriptDialogOpeningEventArgs *args)->HRESULT {
                 if (!self || self->mode!=Mode::Delete || !self->confirmPrompt) return S_OK;
@@ -1317,14 +1320,18 @@ class ReportWindow final : public QDialog {
                 const auto url=requestUrl(args);
                 COREWEBVIEW2_SCRIPT_DIALOG_KIND kind{};
                 LPWSTR raw=nullptr;
-                if (url!=self->navigation || url.path()!="/reports_list" ||
+                if (url!=self->navigation || (!self->applyingRemoval && url.path()!="/reports_list") ||
                     FAILED(args->get_Kind(&kind)) || kind!=COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM ||
                     FAILED(args->get_Message(&raw))) return S_OK;
                 const auto message=QString::fromWCharArray(raw).simplified();
                 CoTaskMemFree(raw);
-                static const QRegularExpression expected(
+                static const QRegularExpression confirmDelete(
                     R"(^(?:are you sure you (?:want|wish) to )?delete (?:the |these |this )?(?:selected )?(?:generated )?reports?\s*\??$)",
                     QRegularExpression::CaseInsensitiveOption);
+                static const QRegularExpression confirmApply(
+                    R"(^(?:are you sure you (?:want|wish) to )?apply (?:the |these )?changes(?: now)?\s*\??$)",
+                    QRegularExpression::CaseInsensitiveOption);
+                const auto &expected=self->applyingRemoval ? confirmApply : confirmDelete;
                 return expected.match(message).hasMatch() ? args->Accept() : S_OK;
             });
         if (FAILED(browser->add_ScriptDialogOpening(prompt.Get(),&token)) ||
@@ -1491,7 +1498,9 @@ public:
             browseReports();
         });
         resetActions();
-        connect(button("Close"),&QPushButton::clicked,this,&QDialog::reject);
+        auto *closeReports = button("Close");
+        closeReports->setObjectName("closeReports");
+        connect(closeReports,&QPushButton::clicked,this,&QDialog::reject);
         catalog=new ReportCatalog(this);
         catalog->hide();
         root->addWidget(catalog,1);
@@ -1499,8 +1508,7 @@ public:
         connect(catalog->remove,&QPushButton::clicked,this,[this]{
             if (mode!=Mode::Idle || !catalog->isVisible()) return;
             const auto items=catalog->checked();
-            if (!items.isEmpty() && catalog->confirmRemoval(items) && mode==Mode::Idle &&
-                catalog->isVisible() && catalog->checked()==items) browseReports(items);
+            if (!items.isEmpty()) browseReports(items);
         });
         connect(catalog->open,&QPushButton::clicked,this,[this]{
             if (mode!=Mode::Idle || !catalog->isVisible()) return;

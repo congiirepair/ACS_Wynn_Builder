@@ -133,6 +133,9 @@
     <QtUic Include="ACS_Wynn_Builder.ui" />
     <QtMoc Include="ACS_Wynn_Builder.h" />
     <ClInclude Include="MidnightWorkspace.h" />
+    <ClInclude Include="ControllerStatistics.h" />
+    <ClInclude Include="ActionButtons.h" />
+    <ClCompile Include="ControllerStatistics.cpp" />
     <ClCompile Include="ACS_Wynn_Builder.cpp" />
     <ClCompile Include="OrderImport.cpp" />
     <ClCompile Include="OrderOcr.cpp">

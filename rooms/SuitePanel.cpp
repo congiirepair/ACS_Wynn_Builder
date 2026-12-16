@@ -815,6 +815,7 @@ void RoomPanel::describe() {
     const int rows=table->topLevelItemCount();
     const auto total=QString::number(rows)+(rows==1?" AP":" APs");
     count->setText(total+QString("    %1 selected").arg(n));
+    selectAll->setProperty("destructive", n && n==eligibleRows);
     selectAll->setText(n && n==eligibleRows?"Clear selection":"Select all");
     selectAll->setEnabled(eligibleRows>0);
     selectAll->setVisible(moving && !office);
@@ -924,6 +925,7 @@ void RoomPanel::describe() {
         {Action::Create,"group creation"},{Action::Add,"new WLAN"},
         {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Cleanup,"cleanup"},
         {Action::Move,"AP move"},{Action::Restore,"AP restore"}}.value(r.action);
+    review->setProperty("destructive", r.action==Action::DirectDetach || r.action==Action::Remove || r.action==Action::Cleanup);
     review->setText(!server.canDeploy()?"Preview only":
         r.action==Action::Choose?"Review changes":QString("Review ")+verb);
     if (r.source.isEmpty()) setMessage({});
@@ -991,6 +993,7 @@ void RoomPanel::preview() {
             (r.action==Action::OfficeAdd || r.action==Action::Add)?addWlanLabel:QStringLiteral("Apply to Towers"),
             QDialogButtonBox::AcceptRole);
         apply->setObjectName("confirmOrder");
+        apply->setProperty("destructive", cleanup || detach || r.action==Action::Remove);
         auto *confirm=new QCheckBox(cleanup?"I verified the return group, all APs and the reboot impact.":r.action==Action::OfficeAdd?"I want this WLAN on every AP in ACS_Office.":
             deploy?"I verified the group, WLANs, selected APs and reboot impact.":
             detach?"I confirm ACS owns this WLAN and all APs in this group can lose it.":moving?"I verified each AP, its original group and the reboot impact.":
@@ -1109,6 +1112,8 @@ void RoomPanel::run(bool write,Request r) {
     box->button(QDialogButtonBox::Ok)->setText(!write?"Read inventory":
         r.action==Action::Cleanup?"Delete ACS group":r.action==Action::Deploy?"Create and reboot":
         r.action==Action::DirectDetach?"Detach WLAN":"Deploy to Towers");
+    box->button(QDialogButtonBox::Ok)->setProperty("destructive", write &&
+        (r.action==Action::Cleanup || r.action==Action::DirectDetach || r.action==Action::Remove));
     box->button(QDialogButtonBox::Cancel)->setDefault(true);
     layout->addRow(box);
     connect(box,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
