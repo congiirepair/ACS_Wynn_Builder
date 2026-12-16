@@ -723,8 +723,9 @@ int main(int argc,char** argv) {
     find("205"); CHECK(groups->currentIndex()==0 && !review->isEnabled());
     find("60601"); CHECK(table->topLevelItemCount()==2 && !(table->topLevelItem(0)->flags()&Qt::ItemIsUserCheckable));
     CHECK(availableTabs().size()==2 && op->checkedId()==int(Action::Add));
-    CHECK(availableTabs().first()=="Add WLAN to DigiValet-Villa-RM-60601" && availableTabs().last()=="Remove");
+    CHECK(availableTabs().first()=="Add WLAN to Group" && availableTabs().last()=="Remove");
     CHECK(palette("Provision",Qt::Key_Escape,0) && op->checkedId()==int(Action::Add));
+    CHECK(palette("Add WLAN to Group",Qt::Key_Return,1) && op->checkedId()==int(Action::Add));
     CHECK(!tab(Action::Deploy)->isVisible());
     snap("digi",860,560);
     find("601-603");
@@ -795,7 +796,8 @@ int main(int argc,char** argv) {
     });
     w.findChild<QPushButton*>("manageOrders")->click();
     CHECK(listed);
-    CHECK(availableTabs().size()==2 && availableTabs().first()=="Add WLAN to ACS_Summit_WC" && availableTabs().last()=="Remove");
+    CHECK(availableTabs().size()==2 && availableTabs().first()=="Add WLAN to Group" && availableTabs().last()=="Remove");
+    CHECK(palette("Add WLAN to Group",Qt::Key_Return,1) && op->checkedId()==int(Action::Add));
     CHECK(palette("restore",Qt::Key_Return,1) && op->checkedId()==int(Action::Cleanup));
     auto *restoreChoice=w.findChild<QRadioButton*>("returnAPs");
     auto *detachChoice=w.findChild<QRadioButton*>("detachWlan");
@@ -849,13 +851,14 @@ int main(int argc,char** argv) {
         w.findChild<QLineEdit*>("orderVlan")->setText("205");
         w.findChild<QLineEdit*>("orderKey")->setText("sampleOnly");
     };
+    CHECK(palette("Add WLAN to Group",Qt::Key_Return,1) && op->checkedId()==int(Action::OfficeAdd));
     enter("Office First"); snap("office");
     CHECK(palette("create",Qt::Key_Escape,1) && op->checkedId()==int(Action::OfficeAdd));
     CHECK(w.findChild<QLineEdit*>("orderSSID")->text()=="Office First" &&
           w.findChild<QLineEdit*>("orderKey")->text()=="sampleOnly");
     CHECK(apply(true) && groups->currentData().toString()==officeGroup);
     enter("Office Second"); CHECK(apply(true));
-    CHECK(availableTabs()==QStringList({"Add WLAN to ACS_Office","Provision","Remove"}));
+    CHECK(availableTabs()==QStringList({"Add WLAN to Group","Provision","Remove"}));
     tab(Action::DirectDetach)->click();
     auto *typed=w.findChild<QLineEdit*>("detachName");
     CHECK(typed && typed->isVisible() && !review->isEnabled() && !closeChoice->isVisible());

@@ -1,4 +1,4 @@
-# Wynn Towers Room WiFi • 2.5.9-towers.10
+# Wynn Towers Room WiFi • 2.5.9-towers.11
 
 ## Read inventory
 
@@ -6,7 +6,7 @@ Open **Aruba → Wynn Towers → Room WiFi**. Enter your controller username and
 
 ## Choose an action
 
-After selecting an AP group, use the action tabs or press **Ctrl+K**. Search for **Provision**, **Add WLAN** or **Remove**. Up and Down change the highlight. Enter or a displayed number selects a tab. Esc cancels. Only actions available to the selected group appear. Selecting a tab never runs a change.
+After selecting an AP group, use the action tabs or press **Ctrl+K**. Search for **Provision**, **Add WLAN to Group** or **Remove**. Up and Down change the highlight. Enter or a displayed number selects a tab. Esc cancels. Only actions available to the selected group appear. Selecting a tab never runs a change.
 
 ## Provision
 
@@ -17,7 +17,7 @@ After selecting an AP group, use the action tabs or press **Ctrl+K**. Search for
 
 ## Add or remove a WLAN
 
-**Add WLAN to** names the group that receives the WLAN. It applies to every AP in that group. For a managed customer group or DigiValet, **Use an unassigned WLAN** links an existing complete profile. DigiValet never offers AP moves. Original hotel groups never offer direct changes.
+**Add WLAN to Group** applies to every AP in the selected group. Verify the destination in the form and review. For a managed customer group or DigiValet, **Use an unassigned WLAN** links an existing complete profile. DigiValet never offers AP moves. Original hotel groups never offer direct changes.
 
 In ACS_Office or DigiValet, choose **Remove**, enter the exact ACS WLAN name and confirm ACS ownership and the group-wide impact. All five profiles must match and the app checks for other uses across Towers. The group and profiles remain intact.
 

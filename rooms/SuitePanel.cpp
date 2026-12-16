@@ -6,6 +6,8 @@
 using namespace Rooms;
 
 namespace {
+const QString addWlanLabel=QStringLiteral("Add WLAN to Group");
+
 QLabel *label(QString text,QString style={}) {
     auto *l=new QLabel(text);
     l->setTextFormat(Qt::PlainText);
@@ -309,8 +311,8 @@ RoomPanel::RoomPanel(QString host,QString node,QWidget *parent):QWidget(parent) 
         tabs->addWidget(button);
         operations->addButton(button,int(action));
     };
-    tab(Action::OfficeAdd,"Add WLAN to "+officeGroup);
-    tab(Action::Add,"Add WLAN");
+    tab(Action::OfficeAdd,addWlanLabel);
+    tab(Action::Add,addWlanLabel);
     tab(Action::Deploy,"Provision");
     operations->button(int(Action::Deploy))->setToolTip("Create the group and customer WLAN, then move the checked APs.");
     tabs->addStretch();
@@ -725,9 +727,7 @@ void RoomPanel::options() {
     clearRemovalChoice();
     detachName->clear();
     operations->button(int(Action::OfficeAdd))->setVisible(src==officeGroup);
-    auto *add=operations->button(int(Action::Add));
-    add->setVisible(digi(src) || managed);
-    add->setText("Add WLAN to "+src);
+    operations->button(int(Action::Add))->setVisible(digi(src) || managed);
     operations->button(int(Action::Deploy))->setVisible(sources().contains(src));
     operations->button(int(Action::Cleanup))->setVisible(managed);
     operations->button(int(Action::DirectDetach))->setVisible(direct);
@@ -755,7 +755,7 @@ void RoomPanel::describe() {
     const bool create=action==Action::Deploy;
     formTitle->setText(action==Action::Choose?"Choose an AP group":
         create?(prepare?"Provision":"Move APs"):action==Action::Cleanup?"Remove":
-        detach?"Detach WLAN":"Add WLAN");
+        detach?"Detach WLAN":addWlanLabel);
     const bool existing=create && state.groups.contains(dest);
     codeLabel->setVisible(create); customer->setVisible(create);
     useOrder->setVisible(existing);
@@ -906,7 +906,7 @@ void RoomPanel::describe() {
     form->setEnabled(available || r.source.isEmpty());
     actionBar->setEnabled(available);
     quickActions->setEnabled(available);
-    const auto verb=QMap<Action,QString>{{Action::Deploy,"changes"},{Action::DirectDetach,"WLAN removal"},{Action::OfficeAdd,"office WLAN"},
+    const auto verb=QMap<Action,QString>{{Action::Deploy,"changes"},{Action::DirectDetach,"WLAN removal"},{Action::OfficeAdd,"new WLAN"},
         {Action::Create,"group creation"},{Action::Add,"new WLAN"},
         {Action::Link,"WLAN link"},{Action::Remove,"WLAN removal"},{Action::Cleanup,"cleanup"},
         {Action::Move,"AP move"},{Action::Restore,"AP restore"}}.value(r.action);
@@ -974,7 +974,7 @@ void RoomPanel::preview() {
     auto *box=new QDialogButtonBox(QDialogButtonBox::Cancel);
     if (canApply) {
         auto *apply=box->addButton(cleanup?"Confirm cleanup":deploy?"Create and reboot":detach?"Detach WLAN":r.action==Action::Restore?"Restore and reboot":moving?"Move and reboot":
-            r.action==Action::OfficeAdd?"Add to ACS_Office":"Apply to Towers",
+            (r.action==Action::OfficeAdd || r.action==Action::Add)?addWlanLabel:QStringLiteral("Apply to Towers"),
             QDialogButtonBox::AcceptRole);
         apply->setObjectName("confirmOrder");
         auto *confirm=new QCheckBox(cleanup?"I verified the return group, all APs and the reboot impact.":r.action==Action::OfficeAdd?"I want this WLAN on every AP in ACS_Office.":
