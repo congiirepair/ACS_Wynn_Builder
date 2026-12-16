@@ -315,8 +315,20 @@ int main(int argc,char **argv) {
     auto *stats=window.findChild<QPushButton*>("statistics");
     CHECK(stats && stats->isVisible() && !stats->isCheckable());
     CHECK(imports->shortcut()==QKeySequence("Ctrl+I"));
-    CHECK(Statistics::commands(false)==QStringList({"no paging","cd /mm","show ap database-summary","show ap essid"}));
-    CHECK(Statistics::commands(true)==QStringList({"config paging disable","show ap join stats summary all","show wlan summary","show client summary"}));
+    ApGroupData statsSites;
+    statsSites.towers={"192.0.2.3",towersConfigNode,{},{}};
+    const auto targets=statisticsTargets(statsSites);
+    CHECK(targets.size()==4);
+    const QStringList selections={"cd /md/WYNN-ENCORE-CONV","change-config-node /mm","cd /md/WYNN-ENCORE"};
+    for (int i=0;i<selections.size();++i) {
+        CHECK(targets[i].ip==statsSites.target(i).ip && targets[i].nodePath()==statsSites.target(i).path);
+        CHECK(Statistics::commands(targets[i])==QStringList({"no paging",selections[i],"show ap database-summary","show ap essid"}));
+    }
+    CHECK(Statistics::commands(targets.last())==QStringList({"config paging disable","show ap join stats summary all","show wlan summary","show client summary"}));
+    statsSites.wynn.path="/md/alternate-convention";
+    CHECK(statisticsTargets(statsSites)[WynnEncore].nodeCommand=="cd /md/alternate-convention");
+    statsSites.wynn.path="/md/invalid\nconfigure terminal";
+    CHECK(Statistics::commands(statisticsTargets(statsSites)[WynnEncore]).isEmpty());
     const QString apSummary="AP Database Summary\nAP Mode   Total Up   Total Down   Total Upgrading\nAccess Points   125  3   0\nAir Monitors   20  5  0\n";
     const QString essids="ESSID Summary\nESSID  APs  MBSSID Tx BSS  Clients  VLAN(s)  Encryption\n"
         "------------------  ---  -------------  -------  -------  ----------\n"
@@ -334,6 +346,31 @@ int main(int argc,char **argv) {
     CHECK(!Statistics::parse(false,{"","",apSummary,QString(essids).replace("Num ESSID:4","Num ESSID:5")}).complete());
     const auto empty=Statistics::parse(false,{"","",apSummary,"Num ESSID:0\n"});
     CHECK(empty.complete() && empty.share(0)==0 && empty.networks.isEmpty());
+    for (int i=0;i<selections.size();++i) {
+        const auto &target=targets[i];
+        const auto expectedNode=target.nodePath().section('/',-1);
+        for (int mismatch:{-1,1,2,3}) {
+            QStringList sent;
+            const auto snapshot=collectStatistics(target,[&](const QString &command,QString *reply) {
+                const int step=sent.size();
+                sent.append(command);
+                const auto wrongNode=i==Stations ? "WYNN-ENCORE-CONV" : "mm";
+                const QString node=step==0 ? "mynode" : step==mismatch ? wrongNode : expectedNode;
+                *reply=command+"\r\n";
+                if (command=="show ap database-summary") *reply+=apSummary;
+                if (command=="show ap essid") *reply+=step==mismatch ? QString("Num ESSID:0\n") : essids;
+                *reply+="(Aruba) ["+node+"] #";
+                return true;
+            });
+            if (mismatch<0) {
+                CHECK(snapshot.complete() && snapshot.wlans==4 && snapshot.clients==100);
+                CHECK(sent==Statistics::commands(target));
+            } else {
+                CHECK(!snapshot.complete() && snapshot.wlans==-1 && snapshot.error.contains(target.nodePath()));
+                CHECK(sent.size()==mismatch+1);
+            }
+        }
+    }
     const QString joins="Number of APs........ 2\n"
         "02:00:00:00:00:01 02:00:00:00:00:03 Ballroom 192.0.2.1 Joined\n"
         "02:00:00:00:00:02 02:00:00:00:00:04 Lobby 192.0.2.2 Not joined\n";
@@ -395,7 +432,9 @@ int main(int argc,char **argv) {
             panel->grab().save("stats-result.png");
             auto *query=panel->findChild<QLineEdit*>("statisticsSearch");
             query->setText("room 60");
-            filtered=table->isRowHidden(0) && !table->isRowHidden(2) && table->item(2,3)->text()=="15.0%";
+            const auto labels=panel->findChildren<QLabel*>();
+            filtered=table->isRowHidden(0) && !table->isRowHidden(2) && table->item(2,3)->text()=="15.0%"
+                && std::any_of(labels.begin(),labels.end(),[](QLabel *l){return l->text().contains("/md/WYNN-ENCORE-CONV");});
             ++stage;
             panel->findChild<QPushButton*>("refreshStatistics")->click();
         } else if (stage==2 && panel->findChild<QPushButton*>("refreshStatistics")->isEnabled()) {
@@ -421,7 +460,7 @@ int main(int argc,char **argv) {
         } else if (++statsTicks>180) panel->reject();
     });
     pollStats.start(25);
-    Statistics::show(&window,{{"Wynn & Encore  ·  Aruba","192.0.2.1",false},{"Wynn  ·  Cisco","192.0.2.2",true}},0,
+    Statistics::show(&window,{targets[WynnEncore],targets.last()},0,
         [](QWidget*,const Statistics::Target &,const QString &,QString*){return true;},
         [&](const Statistics::Target &target,const QString &user,const QString &){
             if (!target.cisco) return statsAruba;

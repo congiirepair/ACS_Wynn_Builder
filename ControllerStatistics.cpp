@@ -5,11 +5,15 @@
 #include <memory>
 
 namespace Statistics {
-QStringList commands(bool cisco) {
-    // Paging is session-local. Only these fixed strings go to the statistics shell.
-    if (cisco) return {"config paging disable","show ap join stats summary all",
+QStringList commands(const Target &target) {
+    if (target.cisco) return {"config paging disable","show ap join stats summary all",
                        "show wlan summary","show client summary"};
-    return {"no paging","cd /mm","show ap database-summary","show ap essid"};
+    // Deployment paths can be overridden in ap_groups.json. Only allow a
+    // single absolute node selection in this read-only session.
+    static const QRegularExpression selection(
+        R"(\A(?:cd|change-config-node) /(?:mm|md)(?:/[A-Za-z0-9_:-][A-Za-z0-9_.:-]*)*\z)");
+    if (!selection.match(target.nodeCommand).hasMatch()) return {};
+    return {"no paging",target.nodeCommand,"show ap database-summary","show ap essid"};
 }
 
 namespace {
@@ -307,7 +311,8 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
     QObject::connect(picker,&QComboBox::currentIndexChanged,&panel,reset);
     QObject::connect(close,&QPushButton::clicked,&panel,&QDialog::reject);
 
-    auto display=[&](const Snapshot &data,bool cisco) {
+    auto display=[&](const Snapshot &data,const Target &target) {
+        const bool cisco=target.cisco;
         const QStringList labels={cisco?"APs seen":"Total APs",cisco?"Joined":"Online",
             cisco?"Not joined":"Offline","Clients",cisco?"WLANs":"SSIDs"};
         const QList<int> numbers={data.online+data.offline,data.online,data.offline,data.clients,data.wlans};
@@ -339,7 +344,8 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
         }
         const bool first=results->isHidden();
         login->hide(); view->hide(); results->show(); refresh->show();
-        stamp->setText("Updated "+QTime::currentTime().toString("h:mm:ss AP"));
+        const auto updated="Updated "+QTime::currentTime().toString("h:mm:ss AP");
+        stamp->setText(cisco ? updated : updated+"  ·  "+target.nodePath());
         filter();
         if (first) { resizeCentered({790,540}); search->setFocus(); }
     };
@@ -382,7 +388,7 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
                 return;
             }
             feedback->setProperty("error",false);
-            display(*data,target.cisco);
+            display(*data,target);
         });
         thread->start();
     };

@@ -1107,6 +1107,45 @@ QString nodeCommandForSite(int site, const QString& path)
 {
     return (site == Stations ? "change-config-node " : "cd ") + path;
 }
+
+QList<Statistics::Target> statisticsTargets(const ApGroupData &data)
+{
+    QList<Statistics::Target> targets;
+    for (int site:{WynnEncore,Stations,WynnTowers}) {
+        const auto deployment=data.target(site);
+        targets.append({siteDisplayName(site)+"  ·  Aruba",deployment.ip,false,
+                        nodeCommandForSite(site,deployment.path)});
+    }
+    targets.append({"Wynn  ·  Cisco",data.ciscoControllerIp,true,{}});
+    return targets;
+}
+
+Statistics::Snapshot collectStatistics(const Statistics::Target &target,
+        const std::function<bool(const QString &,QString *)> &response)
+{
+    Statistics::Snapshot result;
+    const auto commands=Statistics::commands(target);
+    if (commands.isEmpty()) {
+        result.error="Invalid statistics node. Check the deployment path for "+target.name+".";
+        return result;
+    }
+    QStringList replies;
+    for (const auto &command:commands) {
+        QString text;
+        if (!response(command,&text)) {
+            result.error="No complete response to "+command+". Check the connection and command access.";
+            return result;
+        }
+        // Only paging setup precedes node selection. Check the selection
+        // and both data replies before accepting any counts.
+        if (!target.cisco && !replies.isEmpty() && !towersPromptMatches(text,target.nodePath())) {
+            result.error="Couldn’t verify "+target.nodePath()+" after "+command+". Statistics stopped.";
+            return result;
+        }
+        replies.append(text);
+    }
+    return Statistics::parse(target.cisco,replies);
+}
 }
 
 QList<int> extractCiscoUsedWlanIds(const QString& rawSummary) {
@@ -2513,16 +2552,7 @@ Statistics::Snapshot ControllerSessionManager::readStatistics(const Statistics::
         result.error="The Aruba controller did not return a ready prompt.";
         return result;
     }
-    QStringList replies;
-    for (const auto &command:Statistics::commands(target.cisco)) {
-        QString text;
-        if (!response(command,&text)) {
-            result.error="No complete response to "+command+". Check the connection and command access.";
-            return result;
-        }
-        replies.append(text);
-    }
-    return Statistics::parse(target.cisco,replies);
+    return collectStatistics(target,response);
 #endif
 }
 
@@ -4205,10 +4235,7 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             statusBar()->showMessage("Wait for the active deployment to finish.",5000);
             return;
         }
-        QList<Statistics::Target> targets;
-        for (int site:{WynnEncore,Stations,WynnTowers})
-            targets.append({siteDisplayName(site)+"  ·  Aruba",apData.target(site).ip,false});
-        targets.append({"Wynn  ·  Cisco",apData.ciscoControllerIp,true});
+        const auto targets=statisticsTargets(apData);
         auto trust=[](QWidget *parent,const Statistics::Target &target,const QString &user,QString *error){
 #if defined(ACS_QA_BUILD) || defined(ACS_FORM_CHECKS)
             Q_UNUSED(parent)

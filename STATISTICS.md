@@ -11,11 +11,15 @@ Type part of an SSID to filter the table. **Client share** is the number of clie
 
 ## Session and data handling
 
-Statistics uses a separate SSH session for each read. The picker starts on the current controller. Changing it clears the form and results without switching the deployment target. Search runs locally. The app uses the following commands in order.
+Statistics uses a separate SSH session for each read. The picker starts on the current controller. Changing it clears the form and results without switching the deployment target. Search runs locally.
+
+On Aruba, Statistics uses the same controller address, node path and node selection command as deployment. It checks the prompt after selecting the node and after each summary. A missing or unexpected node stops the read. The verified path appears beside the update time. The default commands are shown below.
 
 | Platform | Session setup | Data |
 | --- | --- | --- |
-| Aruba | `no paging`, `cd /mm` | `show ap database-summary`, `show ap essid` |
+| Wynn & Encore | `no paging`, `cd /md/WYNN-ENCORE-CONV` | `show ap database-summary`, `show ap essid` |
+| Stations Casinos | `no paging`, `change-config-node /mm` | `show ap database-summary`, `show ap essid` |
+| Wynn Towers | `no paging`, `cd /md/WYNN-ENCORE` | `show ap database-summary`, `show ap essid` |
 | Cisco | `config paging disable` | `show ap join stats summary all`, `show wlan summary`, `show client summary` |
 
 Only aggregate counts, SSIDs and Cisco WLAN IDs reach the results table. The app discards individual client records after counting them. If the reported totals and rows disagree, refresh for a new snapshot. The commands run sequentially, so a busy network can change during a read.

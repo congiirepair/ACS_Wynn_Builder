@@ -21,8 +21,10 @@ struct Snapshot {
 struct Target {
     QString name,ip;
     bool cisco=false;
+    QString nodeCommand;
+    QString nodePath() const { return nodeCommand.section(' ',1); }
 };
-QStringList commands(bool cisco);
+QStringList commands(const Target &target);
 Snapshot parse(bool cisco,const QStringList &responses);
 using Reader=std::function<Snapshot(const Target &,const QString &,const QString &)>;
 using Trust=std::function<bool(QWidget *,const Target &,const QString &,QString *)>;
