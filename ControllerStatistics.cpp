@@ -26,12 +26,23 @@ int total(const QString &text,const QString &label) {
     return matches.hasNext() ? -1 : value;
 }
 
-void aruba(Snapshot &out,const QString &aps,const QString &essids) {
-    const auto ap=QRegularExpression(R"(^[ \t]*Access Points[ \t]+(\d{1,7})[ \t]+(\d{1,7})\b)",flags).match(aps);
-    if (ap.hasMatch() && aps.contains("Total Up") && aps.contains("Total Down")) {
-        out.online=ap.captured(1).toInt();
-        out.offline=ap.captured(2).toInt();
-    }
+void arubaAPs(Snapshot &out,const QString &aps) {
+    // AOS wraps wide tables on narrow terminals. Only the Access Points row
+    // under the two leading total columns counts, never RAP or monitor rows.
+    static const QRegularExpression header(R"(\bAP\s+Mode\s+Total\s+Up\s+Total\s+Down\b)",flags);
+    static const QRegularExpression row(
+        R"(^[ \t]*Access\s+Points\s+(\d{1,7}|\d{1,3}(?:,\d{3}){1,2})\s+(\d{1,7}|\d{1,3}(?:,\d{3}){1,2})(?=\s|$))",flags);
+    const auto columns=header.match(aps);
+    if (!columns.hasMatch()) return;
+    auto rows=row.globalMatch(aps,columns.capturedEnd());
+    if (!rows.hasNext()) return;
+    const auto ap=rows.next();
+    if (rows.hasNext()) return;
+    out.online=ap.captured(1).remove(',').toInt();
+    out.offline=ap.captured(2).remove(',').toInt();
+}
+
+void arubaNetworks(Snapshot &out,const QString &essids) {
     const int count=total(essids,"Num ESSID");
     if (count<0) return;
     const bool mbssid=essids.contains("MBSSID",Qt::CaseInsensitive);
@@ -126,11 +137,22 @@ void aireOS(Snapshot &out,const QString &aps,const QString &wlans,const QString 
 }
 } // namespace
 
+int databaseTotal(const QString &reply) {
+    return total(reply,R"(Total[ \t]+APs)");
+}
+
 Snapshot parse(bool cisco,const QStringList &responses) {
     Snapshot result;
     if (responses.size()==4) {
         if (cisco) aireOS(result,responses[1],responses[2],responses[3]);
-        else aruba(result,responses[2],responses[3]);
+        else {
+            arubaAPs(result,responses[2]);
+            arubaNetworks(result,responses[3]);
+            // A partial ESSID table cannot supply a valid denominator.
+            if (!result.hasNetworks()) result.networks.clear();
+            if (!result.usable()) result.error="Aruba returned no verifiable AP or SSID totals.";
+            return result;
+        }
     }
     if (!result.complete()) {
         const bool missingAP=result.online<0;
@@ -175,7 +197,8 @@ public:
 };
 } // namespace
 
-void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,Reader read) {
+void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,Reader read,
+          std::function<void()> disconnectStations) {
     Panel panel(parent);
     panel.setWindowTitle("Statistics");
     panel.setObjectName("statisticsPanel");
@@ -202,6 +225,9 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
     auto *form=new QFormLayout(login);
     form->setContentsMargins(0,2,0,2);
     form->setVerticalSpacing(10);
+    auto *reuse=new QCheckBox;
+    reuse->setObjectName("statisticsUseSession");
+    form->addRow(reuse);
     auto *user=new QLineEdit;
     user->setObjectName("statisticsUser");
     auto *password=new QLineEdit;
@@ -209,6 +235,14 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
     configurePasswordField(password,PasswordKind::Controller);
     form->addRow("Username",user);
     form->addRow("Password",password);
+    QObject::connect(reuse,&QCheckBox::toggled,&panel,[=](bool active){
+        user->setEnabled(!active);
+        password->setEnabled(!active);
+        if (active) {
+            user->setText(targets.at(picker->currentIndex()).activeUser);
+            password->clear();
+        }
+    });
     layout->addWidget(login);
 
     auto *results=new QWidget;
@@ -283,8 +317,11 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
             visible+=match;
         }
         if (feedback->property("error").toBool()) return;
-        feedback->setText(table->rowCount()==0 ? "No SSIDs reported." : "No matching SSIDs.");
-        feedback->setVisible(visible==0);
+        auto message=table->property("statisticsNotice").toString();
+        if (!visible && (table->rowCount() || message.isEmpty()))
+            message=table->rowCount()==0 ? "No SSIDs reported." : "No matching SSIDs.";
+        feedback->setText(message);
+        feedback->setVisible(!message.isEmpty());
     };
     QObject::connect(search,&QLineEdit::textChanged,&panel,filter);
     auto resizeCentered=[&](QSize size) {
@@ -302,24 +339,38 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
         login->show(); view->show(); refresh->hide(); results->hide();
         user->clear(); password->clear(); search->clear(); table->setRowCount(0);
         stamp->clear(); feedback->hide();
-        const bool available=!targets.at(picker->currentIndex()).ip.isEmpty();
+        const auto &target=targets.at(picker->currentIndex());
+        const bool available=!target.ip.isEmpty();
+        const bool active=target.stations && !target.activeUser.isEmpty();
+        reuse->setVisible(active);
+        reuse->setText("Use active Stations session");
+        reuse->setChecked(active);
+        user->setText(active ? target.activeUser : target.suggestedUser);
         if (!available) { feedback->setText("Controller address unavailable."); feedback->show(); }
         view->setEnabled(available);
-        user->setFocus();
+        if (active) view->setFocus();
+        else if (user->text().isEmpty()) user->setFocus();
+        else password->setFocus();
         resizeCentered({430,panel.sizeHint().height()});
     };
-    QObject::connect(picker,&QComboBox::currentIndexChanged,&panel,reset);
+    QObject::connect(picker,&QComboBox::currentIndexChanged,&panel,[&]{
+        if (disconnectStations) disconnectStations();
+        reset();
+    });
     QObject::connect(close,&QPushButton::clicked,&panel,&QDialog::reject);
 
     auto display=[&](const Snapshot &data,const Target &target) {
         const bool cisco=target.cisco;
         const QStringList labels={cisco?"APs seen":"Total APs",cisco?"Joined":"Online",
             cisco?"Not joined":"Offline","Clients",cisco?"WLANs":"SSIDs"};
-        const QList<int> numbers={data.online+data.offline,data.online,data.offline,data.clients,data.wlans};
+        const QList<int> numbers={data.hasAPs()?data.online+data.offline:-1,data.online,data.offline,data.clients,data.wlans};
         for (int i=0;i<labels.size();++i) {
             headings[i]->setText(labels[i]);
-            values[i]->setText(QLocale().toString(numbers[i]));
+            values[i]->setText(numbers[i]<0 ? QStringLiteral("—") : QLocale().toString(numbers[i]));
         }
+        search->setEnabled(data.hasNetworks());
+        table->setProperty("statisticsNotice",!data.hasAPs() ? "AP totals unavailable." :
+            !data.hasNetworks() ? "SSID and client totals unavailable." : "");
         table->setHorizontalHeaderLabels({"SSID",cisco?"WLAN IDs":"APs","Clients","Client share"});
         table->setRowCount(data.networks.size());
         int row=0;
@@ -353,33 +404,46 @@ void show(QWidget *parent,const QList<Target> &targets,int initial,Trust trust,R
     auto fetch=[&] {
         if (panel.worker) return;
         const Target target=targets.at(picker->currentIndex());
-        const QString username=user->text().trimmed();
+        const SignIn signIn=target.stations && reuse->isChecked() ? SignIn::ActiveDeployment :
+            target.stations && login->isHidden() ? SignIn::Refresh : SignIn::Password;
+        const QString username=signIn==SignIn::ActiveDeployment ? target.activeUser : user->text().trimmed();
         feedback->setProperty("error",true);
         feedback->show();
-        if (target.ip.isEmpty() || username.isEmpty() || password->text().isEmpty()) {
+        if (target.ip.isEmpty() || username.isEmpty() || (signIn==SignIn::Password && password->text().isEmpty())) {
             feedback->setText("Enter your controller username and password.");
             return;
         }
         QString error;
-        if (!trust(&panel,target,username,&error)) {
+        if (signIn==SignIn::Password && password->text().contains(QRegularExpression("[\\r\\n]"))) {
+            feedback->setText("The password contains a line break. Check the pasted text. Nothing was sent.");
+            password->setFocus();
+            return;
+        }
+        if (signIn==SignIn::Password && !trust(&panel,target,username,&error)) {
             feedback->setText(error);
             return;
         }
         picker->setEnabled(false); login->setEnabled(false); view->setEnabled(false); refresh->setEnabled(false);
         feedback->setText("Reading controller…");
         auto data=std::make_shared<Snapshot>();
-        auto *thread=QThread::create([data,read,target,username,secret=password->text()]() mutable {
-            *data=read(target,username,secret);
+        auto *thread=QThread::create([data,read,target,username,signIn,
+                                     secret=signIn==SignIn::Password ? password->text() : QString()]() mutable {
+            *data=read(target,username,secret,signIn);
             secret.fill(QChar::Null);
         });
         panel.worker=thread;
         thread->setParent(&panel);
-        QObject::connect(thread,&QThread::finished,&panel,[&,data,target,thread] {
+        QObject::connect(thread,&QThread::finished,&panel,[&,data,target,thread,signIn] {
             panel.worker=nullptr;
             thread->deleteLater();
             picker->setEnabled(true); login->setEnabled(true); view->setEnabled(true); refresh->setEnabled(true);
-            if (!data->complete()) {
+            if (target.stations) password->clear();
+            if (!data->usable()) {
                 if (login->isHidden()) reset();
+                if (target.stations) {
+                    reuse->setChecked(false);
+                    if (signIn==SignIn::ActiveDeployment) reuse->hide();
+                }
                 feedback->setProperty("error",true);
                 feedback->setText(data->error);
                 feedback->show();

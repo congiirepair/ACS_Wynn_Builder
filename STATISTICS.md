@@ -11,7 +11,11 @@ Type part of an SSID to filter the table. **Client share** is the number of clie
 
 ## Session and data handling
 
-Statistics uses a separate SSH session for each read. The picker starts on the current controller. Changing it clears the form and results without switching the deployment target. Search runs locally.
+The picker starts on the current controller. Changing it clears the form and results without switching the deployment target. Search runs locally.
+
+When opening Statistics from Stations Casinos, check the username from the Stations form. If there is a matching deployment sign-in, **Use active Stations session** opens a separate read-only shell on that connection. Uncheck it to sign in separately. If the controller refuses another shell, sign in separately or close the existing session first.
+
+A separate Stations sign-in uses SSH Password once. Refresh uses that connection while the panel is open. Switching controllers or closing Statistics closes the separate connection and leaves Deploy alone. If the session expires, sign in again. The app never retries a rejected password automatically. Other controllers use a separate SSH session per read.
 
 On Aruba, Statistics uses the same controller address, node path and node selection command as deployment. It checks the prompt after selecting the node and after each summary. A missing or unexpected node stops the read. The verified path appears beside the update time. The default commands are shown below.
 
@@ -21,5 +25,9 @@ On Aruba, Statistics uses the same controller address, node path and node select
 | Stations Casinos | `no paging`, `change-config-node /mm` | `show ap database-summary`, `show ap essid` |
 | Wynn Towers | `no paging`, `cd /md/WYNN-ENCORE` | `show ap database-summary`, `show ap essid` |
 | Cisco | `config paging disable` | `show ap join stats summary all`, `show wlan summary`, `show client summary` |
+
+If the Aruba AP summary cannot be verified, the app checks the [AP database](https://arubanetworking.hpe.com/techdocs/CLI-Bank/Content/aos8/sh-ap-database.htm) on the same node. It requests only the total lines with `show ap database status up | include Total`, `show ap database status down | include Total` and `show ap database | include Total`. It uses the counts only if the up and down counts add up to the overall total.
+
+Aruba verifies AP totals and the SSID list independently. A dash means the count is unavailable. If only AP totals are missing, you can still search the SSIDs and see their client counts and shares. If the SSID list is incomplete, the table clears and verified AP totals remain visible. If the node changes, the app discards the entire result.
 
 Only aggregate counts, SSIDs and Cisco WLAN IDs reach the results table. The app discards individual client records after counting them. If the reported totals and rows disagree, refresh for a new snapshot. The commands run sequentially, so a busy network can change during a read.

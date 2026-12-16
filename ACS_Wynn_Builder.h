@@ -190,7 +190,8 @@ class ControllerSessionManager : public QObject {
 public:
     explicit ControllerSessionManager(QObject* parent = nullptr);
     ~ControllerSessionManager();
-    static Statistics::Snapshot readStatistics(const Statistics::Target &target,const QString &user,const QString &pass);
+    Statistics::Snapshot readStatistics(const Statistics::Target &target,const QString &user,const QString &pass,
+        Statistics::SignIn signIn,QThread *request,ControllerSessionManager *deployment=nullptr);
 public slots:
     void connectPersistent(QString ip, QString user, QString pass, bool isCiscoMode, bool keyboardInteractive = false);
     void disconnectPersistent();
@@ -523,7 +524,7 @@ private:
     QNetworkAccessManager* downloadManager;
 
     QPushButton* btnUpdateApp = nullptr;
-    const QString CURRENT_VERSION = "2.5.12";
+    const QString CURRENT_VERSION = "2.5.13";
     // autoInstall makes the launch-time check finish the job: a newer stable
     // release is downloaded, verified and applied without a prompt.
     void checkForUpdates(bool interactive = false, bool testingChannel = false, bool autoInstall = false);

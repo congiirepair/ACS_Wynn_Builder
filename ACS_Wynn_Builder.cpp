@@ -25,6 +25,7 @@
 #include <QTimer>
 #include <QIcon>
 #include <QThread>
+#include <QScopeGuard>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDateTime>
@@ -1114,7 +1115,7 @@ QList<Statistics::Target> statisticsTargets(const ApGroupData &data)
     for (int site:{WynnEncore,Stations,WynnTowers}) {
         const auto deployment=data.target(site);
         targets.append({siteDisplayName(site)+"  ·  Aruba",deployment.ip,false,
-                        nodeCommandForSite(site,deployment.path)});
+                        nodeCommandForSite(site,deployment.path),site==Stations});
     }
     targets.append({"Wynn  ·  Cisco",data.ciscoControllerIp,true,{}});
     return targets;
@@ -1132,7 +1133,10 @@ Statistics::Snapshot collectStatistics(const Statistics::Target &target,
     QStringList replies;
     for (const auto &command:commands) {
         QString text;
-        if (!response(command,&text)) {
+        const bool ok=response(command,&text);
+        // A refused summary with a complete prompt need not hide the other
+        // summary. A dropped SSH session or incomplete response still stops us.
+        if (!ok && (target.cisco || replies.size()<2 || text.isEmpty())) {
             result.error="No complete response to "+command+". Check the connection and command access.";
             return result;
         }
@@ -1142,9 +1146,40 @@ Statistics::Snapshot collectStatistics(const Statistics::Target &target,
             result.error="Couldn’t verify "+target.nodePath()+" after "+command+". Statistics stopped.";
             return result;
         }
-        replies.append(text);
+        replies.append(ok ? text : QString());
     }
-    return Statistics::parse(target.cisco,replies);
+    result=Statistics::parse(target.cisco,replies);
+    if (target.cisco || result.hasAPs()) return result;
+
+    // Ask for counts only, on the same verified node. Do not fetch AP
+    // identities or infer a total by adding the APs on overlapping SSIDs.
+    const QStringList counts={"show ap database status up | include Total",
+                              "show ap database status down | include Total",
+                              "show ap database | include Total"};
+    QList<int> totals;
+    for (const auto &command:counts) {
+        QString text;
+        const bool ok=response(command,&text);
+        if (text.isEmpty()) break;
+        if (!towersPromptMatches(text,target.nodePath())) {
+            result={};
+            result.error="Couldn’t verify "+target.nodePath()+" during the AP count. Statistics stopped.";
+            return result;
+        }
+        if (!ok) break;
+        const int n=Statistics::databaseTotal(text);
+        if (n<0) break;
+        totals.append(n);
+    }
+    if (totals.size()==3 && totals[0]+totals[1]==totals[2]) {
+        result.online=totals[0];
+        result.offline=totals[1];
+        result.error.clear();
+    } else if (!result.hasNetworks()) {
+        result.error="No verified AP or SSID totals at "+target.nodePath()+
+                     ". Check access to show ap database and show ap essid on this node.";
+    }
+    return result;
 }
 }
 
@@ -2496,41 +2531,82 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
 }
 
 Statistics::Snapshot ControllerSessionManager::readStatistics(const Statistics::Target &target,
-        const QString &user,const QString &pass) {
+        const QString &user,const QString &pass,Statistics::SignIn signIn,QThread *request,
+        ControllerSessionManager *deployment) {
     Statistics::Snapshot result;
 #if defined(ACS_QA_BUILD) || defined(ACS_FORM_CHECKS)
     Q_UNUSED(target)
     Q_UNUSED(user)
     Q_UNUSED(pass)
+    Q_UNUSED(signIn)
+    Q_UNUSED(request)
+    Q_UNUSED(deployment)
     result.error="Offline checks cannot connect to controllers.";
     return result;
 #else
-    // Never share a deployment shell, its configuration mode or its logs.
-    ControllerSessionManager reader;
-    QObject::connect(&reader,&ControllerSessionManager::connectFinished,[&](bool ok,const QString &message){
-        if (!ok) result.error=message;
+    // This object owns only Statistics connections. Run on the SSH owner's
+    // thread even when borrowing the transport of an idle deployment.
+    Q_ASSERT(thread()==QThread::currentThread() && this!=deployment);
+    const bool active=signIn==Statistics::SignIn::ActiveDeployment;
+    const bool refresh=signIn==Statistics::SignIn::Refresh;
+    ssh_channel extra=nullptr;
+    bool retain=false;
+    auto cleanup=qScopeGuard([&]{
+        closeSshChannel(extra);
+        if (!retain) closeSession();
     });
-    reader.connectPersistent(target.ip,user,pass,target.cisco);
-    if (!reader.connected) return result;
-    const auto channel=reader.channel;
+    if (active || refresh) {
+        auto *owner=active ? deployment : this;
+        if (!owner || owner->thread()!=thread() || !target.stations || target.cisco ||
+            !owner->connected || owner->currentCiscoMode || owner->currentIp!=target.ip ||
+            user.isEmpty() || owner->currentUser!=user || !owner->session || !owner->channel ||
+            !ssh_is_connected(owner->session) || !ssh_channel_is_open(owner->channel) ||
+            ssh_channel_is_eof(owner->channel) ||
+            !controllerLoginMismatch(owner->session,target.ip,user).isEmpty() ||
+            ssh_session_is_known_server(owner->session)!=SSH_KNOWN_HOSTS_OK) {
+            result.error="Couldn’t verify the Stations session. Sign in again. No password was sent.";
+            return result;
+        }
+        if (active) {
+            extra=ssh_channel_new(owner->session);
+            if (!extra || ssh_channel_open_session(extra)!=SSH_OK ||
+                (ssh_channel_request_pty_size(extra,"xterm",256,48)!=SSH_OK && ssh_channel_request_pty(extra)!=SSH_OK) ||
+                ssh_channel_request_shell(extra)!=SSH_OK) {
+                result.error="Stations couldn’t open a separate statistics shell. Sign in separately.";
+                return result;
+            }
+        }
+    } else {
+        closeSession();
+        const auto connection=QObject::connect(this,&ControllerSessionManager::connectFinished,
+            [&](bool ok,const QString &message){ if (!ok) result.error=message; });
+        connectPersistent(target.ip,user,pass,target.cisco,false);
+        QObject::disconnect(connection);
+        currentPassword.fill(QChar::Null);
+        currentPassword.clear();
+        if (!connected) return result;
+    }
+    const auto statsChannel=active ? extra : channel;
+    // Keep the wider AP and ESSID tables on one line when supported.
+    if (!target.cisco && !active && !refresh) ssh_channel_change_pty_size(statsChannel,256,48);
     auto response=[&](const QString &line,QString *out) {
-        if (QThread::currentThread()->isInterruptionRequested()) return false;
-        if (!line.isEmpty() && writeShellLine(channel,line)!=line.toUtf8().size()+1) return false;
+        if (request->isInterruptionRequested()) return false;
+        if (!line.isEmpty() && writeShellLine(statsChannel,line)!=line.toUtf8().size()+1) return false;
         QByteArray bytes;
         QElapsedTimer timer;
         timer.start();
         qint64 received=0;
-        while (!QThread::currentThread()->isInterruptionRequested() &&
+        while (!request->isInterruptionRequested() &&
                timer.elapsed()<120000 && timer.elapsed()-received<45000) {
             char buf[32768];
-            const int n=ssh_channel_read_nonblocking(channel,buf,sizeof(buf),0);
+            const int n=ssh_channel_read_nonblocking(statsChannel,buf,sizeof(buf),0);
             if (n>0) {
                 received=timer.elapsed();
                 bytes.append(buf,n);
                 if (bytes.size()>16*1024*1024 || bytes.right(160).contains("--More--")) return false;
                 continue;
             }
-            if (n==SSH_ERROR || ssh_channel_is_eof(channel)) return false;
+            if (n==SSH_ERROR || ssh_channel_is_eof(statsChannel)) return false;
             if (!bytes.isEmpty() && timer.elapsed()-received>=150) {
                 const auto tail="response\n"+QString::fromUtf8(bytes.right(512));
                 if (tailLooksLikeControllerPrompt(tail) || (!target.cisco && !parseTowersPrompt(tail).node.isEmpty())) {
@@ -2548,11 +2624,13 @@ Statistics::Snapshot ControllerSessionManager::readStatistics(const Statistics::
         return false;
     };
     // Cisco shell sign-in already consumed its prompt.
-    if (!target.cisco && !response({},nullptr)) {
+    if (!target.cisco && !refresh && !response({},nullptr)) {
         result.error="The Aruba controller did not return a ready prompt.";
         return result;
     }
-    return collectStatistics(target,response);
+    result=collectStatistics(target,response);
+    retain=target.stations && !active && result.usable();
+    return result;
 #endif
 }
 
@@ -4235,7 +4313,14 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             statusBar()->showMessage("Wait for the active deployment to finish.",5000);
             return;
         }
-        const auto targets=statisticsTargets(apData);
+        auto targets=statisticsTargets(apData);
+        auto &stations=targets[Stations];
+        if (modeTabs->currentIndex()==0 && ui->siteTabs->currentIndex()==Stations) {
+            stations.suggestedUser=ui->entry_user->text().trimmed();
+            if (!ciscoSessionUser.isEmpty() && (stations.suggestedUser.isEmpty() || stations.suggestedUser==ciscoSessionUser)
+                && hasActiveControllerSession(false,stations.ip,ciscoSessionUser))
+                stations.activeUser=ciscoSessionUser;
+        }
         auto trust=[](QWidget *parent,const Statistics::Target &target,const QString &user,QString *error){
 #if defined(ACS_QA_BUILD) || defined(ACS_FORM_CHECKS)
             Q_UNUSED(parent)
@@ -4249,8 +4334,31 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
             return ensureTrustedHost(parent,target.ip,user,options,error);
 #endif
         };
+        // Only the Stations reader lives across refreshes. Use the existing
+        // SSH thread to serialize access to a borrowed transport. The modal
+        // panel joins its request thread before the reader is released.
+        auto *stationsReader=new ControllerSessionManager();
+        stationsReader->moveToThread(persistentSessionThread);
+        auto read=[stationsReader,deployment=persistentSessionManager](const Statistics::Target &target,
+                const QString &user,const QString &pass,Statistics::SignIn signIn) {
+            auto *request=QThread::currentThread();
+            if (!target.stations) {
+                ControllerSessionManager reader;
+                return reader.readStatistics(target,user,pass,signIn,request);
+            }
+            Statistics::Snapshot result;
+            if (!QMetaObject::invokeMethod(stationsReader,[&]{
+                if (!request->isInterruptionRequested())
+                    result=stationsReader->readStatistics(target,user,pass,signIn,request,deployment);
+            },Qt::BlockingQueuedConnection))
+                result.error="The Stations session is unavailable.";
+            return result;
+        };
         Statistics::show(this,targets,modeTabs->currentIndex()==1 ? 3 : ui->siteTabs->currentIndex(),
-                         trust,ControllerSessionManager::readStatistics);
+                         trust,read,[stationsReader]{
+            QMetaObject::invokeMethod(stationsReader,&ControllerSessionManager::disconnectPersistent,Qt::QueuedConnection);
+        });
+        stationsReader->deleteLater();
     });
 #ifdef ACS_AIRWAVE
     auto *reports = new QPushButton("AirWave Reports",sites);

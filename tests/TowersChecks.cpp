@@ -346,6 +346,55 @@ int main(int argc,char **argv) {
     CHECK(!Statistics::parse(false,{"","",apSummary,QString(essids).replace("Num ESSID:4","Num ESSID:5")}).complete());
     const auto empty=Statistics::parse(false,{"","",apSummary,"Num ESSID:0\n"});
     CHECK(empty.complete() && empty.share(0)==0 && empty.networks.isEmpty());
+    const auto wrappedAPs=Statistics::parse(false,{"","",
+        "AP   Mode   Total\tUp  Total\nDown   RAP Up\nAccess   Points   1,245   12   3\nWired Access Points 14 9\n",essids});
+    CHECK(wrappedAPs.complete() && wrappedAPs.online==1245 && wrappedAPs.offline==12);
+    const auto networksOnly=Statistics::parse(false,{"","","AP Mode  Total Up  Total Down\nWired Access Points 4 1\n",essids});
+    CHECK(networksOnly.usable() && !networksOnly.hasAPs() && networksOnly.clients==100 && networksOnly.wlans==4);
+    const auto apsOnly=Statistics::parse(false,{"","",apSummary,QString(essids).replace("Num ESSID:4","Num ESSID:7")});
+    CHECK(apsOnly.usable() && !apsOnly.hasNetworks() && apsOnly.networks.isEmpty() && apsOnly.online==125);
+    CHECK(!Statistics::parse(false,{"","","",""}).usable());
+    CHECK(Statistics::databaseTotal("Total APs: 125\nTotal APs: 125\n")==-1);
+    CHECK(Statistics::databaseTotal("Total APs:0\n")==0);
+    CHECK(Statistics::databaseTotal("No AP data")==-1);
+    const QStringList countQueries={"show ap database status up | include Total",
+                                    "show ap database status down | include Total",
+                                    "show ap database | include Total"};
+    for (const QString scenario:{"ok","refused","inconsistent","wrongNode","noTotals","noSSIDs","neither","dropped"}) {
+        QStringList sent;
+        const auto result=collectStatistics(targets[WynnEncore],[&](const QString &command,QString *reply) {
+            sent.append(command);
+            const int index=countQueries.indexOf(command);
+            const bool switched=scenario=="wrongNode" && index==1;
+            *reply=command+"\r\n";
+            bool accepted=true;
+            if (command=="show ap database-summary") {
+                if (scenario=="dropped") { reply->clear(); return false; }
+                accepted=scenario!="refused";
+                *reply+=accepted ? "Unrecognized summary\n" : "% Invalid command\n";
+            }
+            if (command=="show ap essid" && scenario!="noSSIDs" && scenario!="neither") *reply+=essids;
+            if (index>=0 && scenario!="noTotals" && scenario!="neither") {
+                const int counts[]={125,3,scenario=="inconsistent" ? 127 : 128};
+                *reply+="Total APs: "+QString::number(counts[index])+"\n";
+            }
+            *reply+=switched ? "(MC) [mm] #" : "(MC) [WYNN-ENCORE-CONV] #";
+            return accepted;
+        });
+        CHECK(!sent.contains("cd /mm"));
+        if (scenario=="ok" || scenario=="refused") {
+            CHECK(result.complete() && result.online==125 && result.offline==3 && result.clients==100);
+            CHECK(sent==Statistics::commands(targets[WynnEncore])+countQueries);
+        } else if (scenario=="noSSIDs") {
+            CHECK(result.usable() && result.hasAPs() && !result.hasNetworks() && result.networks.isEmpty());
+        } else if (scenario=="wrongNode" || scenario=="neither" || scenario=="dropped") {
+            CHECK(!result.usable() && !result.error.isEmpty() && result.networks.isEmpty());
+            if (scenario=="wrongNode") CHECK(sent.size()==6);
+            if (scenario=="dropped") CHECK(sent.size()==3);
+        } else {
+            CHECK(result.usable() && !result.hasAPs() && result.networks.size()==4 && result.share(15)==15);
+        }
+    }
     for (int i=0;i<selections.size();++i) {
         const auto &target=targets[i];
         const auto expectedNode=target.nodePath().section('/',-1);
@@ -416,7 +465,7 @@ int main(int argc,char **argv) {
     tabs->setCurrentIndex(WynnEncore);
     snap("stats-nav");
     bool filtered=false,checkedCiscoStats=false;
-    std::atomic<int> ciscoReads{0};
+    std::atomic<int> ciscoReads{0}, arubaReads{0};
     int stage=0,statsTicks=0;
     QTimer pollStats;
     QObject::connect(&pollStats,&QTimer::timeout,&window,[&] {
@@ -439,6 +488,11 @@ int main(int argc,char **argv) {
             panel->findChild<QPushButton*>("refreshStatistics")->click();
         } else if (stage==2 && panel->findChild<QPushButton*>("refreshStatistics")->isEnabled()) {
             filtered=filtered && table->isRowHidden(0) && !table->isRowHidden(2);
+            const auto labels=panel->findChildren<QLabel*>("statisticsValue");
+            filtered=filtered && std::count_if(labels.begin(),labels.end(),[](QLabel *l){return l->text()=="—";})==3
+                && panel->findChild<QLabel*>("statisticsStatus")->text()=="AP totals unavailable."
+                && table->item(2,3)->text()=="15.0%";
+            panel->grab().save("stats-ssid-only.png");
             panel->findChild<QComboBox*>("statisticsController")->setCurrentIndex(1);
             filtered=filtered && !table->isVisible() && table->rowCount()==0;
             ++stage;
@@ -462,8 +516,8 @@ int main(int argc,char **argv) {
     pollStats.start(25);
     Statistics::show(&window,{targets[WynnEncore],targets.last()},0,
         [](QWidget*,const Statistics::Target &,const QString &,QString*){return true;},
-        [&](const Statistics::Target &target,const QString &user,const QString &){
-            if (!target.cisco) return statsAruba;
+        [&](const Statistics::Target &target,const QString &user,const QString &,Statistics::SignIn){
+            if (!target.cisco) return ++arubaReads==1 ? statsAruba : networksOnly;
             if (user=="second" && ++ciscoReads==1) return statsCisco;
             Statistics::Snapshot failed;
             failed.error="No response";
@@ -471,6 +525,81 @@ int main(int argc,char **argv) {
         });
     pollStats.stop();
     CHECK(filtered && checkedCiscoStats && stage==5 && ciscoReads==2);
+    CHECK(targets[Stations].stations && !targets[WynnEncore].stations && !targets[WynnTowers].stations && !targets.last().stations);
+    for (bool active:{false,true}) {
+        auto list=targets;
+        list[Stations].suggestedUser="operator";
+        if (active) list[Stations].activeUser="operator";
+        const QString fixture=" 1234567890123!@# ";
+        CHECK(fixture.size()==18);
+        int step=0,ticks=0,trusts=0,drops=0;
+        std::atomic<int> reads{0};
+        bool correct=true;
+        QTimer checkStations;
+        QObject::connect(&checkStations,&QTimer::timeout,&window,[&] {
+            auto *panel=window.findChild<QDialog*>("statisticsPanel");
+            if (!panel) return;
+            auto *user=panel->findChild<QLineEdit*>("statisticsUser");
+            auto *password=panel->findChild<QLineEdit*>("statisticsPassword");
+            auto *reuse=panel->findChild<QCheckBox*>("statisticsUseSession");
+            auto *view=panel->findChild<QPushButton*>("viewStatistics");
+            auto *refresh=panel->findChild<QPushButton*>("refreshStatistics");
+            if (!step) {
+                correct=user->text()=="operator" && password->text().isEmpty() && reuse->isVisible()==active
+                    && reuse->isChecked()==active && password->isEnabled()!=active;
+                if (active) {
+                    reuse->click();
+                    user->setText("other");
+                    password->setText("discard");
+                    reuse->click();
+                    correct=correct && password->text().isEmpty() && user->text()=="operator";
+                    panel->grab().save("stats-stations-session.png");
+                } else {
+                    password->setText("extra\r\n");
+                    view->click();
+                    correct=correct && !trusts && view->isEnabled();
+                    password->clear();
+                    QApplication::clipboard()->setText(fixture);
+                    password->paste();
+                    QApplication::clipboard()->clear();
+                }
+                ++step;
+                view->click();
+            } else if (step==1 && refresh->isVisible() && refresh->isEnabled()) {
+                correct=correct && password->text().isEmpty();
+                ++step;
+                refresh->click();
+            } else if (step==2 && refresh->isVisible() && refresh->isEnabled()) {
+                ++step;
+                refresh->click();
+            } else if (step==3 && view->isVisible() && view->isEnabled()) {
+                correct=correct && password->isEnabled() && password->text().isEmpty() && !reuse->isChecked()
+                    && panel->findChild<QLabel*>("statisticsStatus")->text()=="Session expired";
+                panel->findChild<QComboBox*>("statisticsController")->setCurrentIndex(WynnEncore);
+                correct=correct && !reuse->isVisible() && user->text().isEmpty();
+                ++step;
+                panel->reject();
+            } else if (++ticks>160) panel->reject();
+        });
+        checkStations.start(20);
+        Statistics::show(&window,list,Stations,
+            [&](QWidget*,const Statistics::Target &,const QString &,QString*){++trusts;return true;},
+            [&](const Statistics::Target &target,const QString &name,const QString &secret,Statistics::SignIn kind){
+                const int attempt=++reads;
+                const auto expected=active ? Statistics::SignIn::ActiveDeployment :
+                    attempt==1 ? Statistics::SignIn::Password : Statistics::SignIn::Refresh;
+                Statistics::Snapshot result;
+                result.error="Unexpected request";
+                if (target.ip!=targets[Stations].ip || target.cisco || target.nodePath()!="/mm" ||
+                    name!="operator" || kind!=expected || secret!=(active || attempt>1 ? QString() : fixture))
+                    return result;
+                if (attempt<3) return statsAruba;
+                result.error="Session expired";
+                return result;
+            },[&]{++drops;});
+        checkStations.stop();
+        CHECK(correct && step==4 && reads==3 && trusts==(active?0:1) && drops==1);
+    }
     for (auto size : {QSize(860,560),QSize(1200,740)}) {
         window.resize(size);
         for (int i=0; i<sites.size(); ++i) {
