@@ -1,14 +1,14 @@
 # Stations AirWave reports
 
-The optional Windows build opens Stations AMP 8.2.15.2 in a private WebView2 window, separate from the deployment session. The window only accepts top-level navigation to the configured Stations HTTPS host. The report assistant runs in the top-level document and leaves sign-in to AirWave. Closing the window closes the browser controller.
+The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebView2 session separate from controller deployments. Only the downloaded PDF is shown in the embedded viewer. The app sends credentials to the Stations sign-in form once per sign-in click and clears its password field. It does not save passwords. Closing Reports closes the session and removes the temporary report directory.
 
 ## Technician workflow
 
-1. Connect to the company VPN. Choose **Aruba → Stations Casinos → AirWave Reports** and sign in directly to AirWave. **Retry** reopens the Stations home page without resubmitting a report.
-2. Choose **Prepare report**. The assistant looks for **Reports → Definitions → Add**, a blank **Custom** definition, the **Client Count** and **Usage by SSID** widgets under **Network Usage**, and the **Selected** SSID filter. If a step needs manual input, use the visible AirWave controls. When both widgets are in Selected Options and the filter is set to Selected, try **Prepare report** again.
-3. Give the report a distinctive title, choose Pacific start and end times and check one or more SSIDs. The default covers the previous calendar day. Searching preserves checked entries. **Fill for review** fills one report, then checks the dates, title and exact SSID selection against the form. If a field cannot be verified, review it in AirWave.
-4. Review the selected networks and both widgets. Verify any restrictions and the visibility setting. Leave scheduling, email and automatic export off for a one-time report. Click **Add and Run** once in AirWave to save and run the definition. The assistant never submits it. If the connection drops after submission, check **Generated** before trying again.
-5. Under **Reports → Generated**, wait for the pending entry to finish. Open the appropriate report by title. Verify the title, subject, interval and results. **PDF export** and **Print report** activate the matching AirWave links on the detail page. If the shortcuts are unavailable, use AirWave's own controls. The assistant never picks the newest row automatically or emails a report.
+1. Connect to the company VPN and choose **Aruba → Stations Casinos → AirWave Reports**. Use your AirWave credentials in the app's sign-in form.
+2. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
+3. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
+4. Click **Generate Report** once. The app prepares **Client Count** and **Usage by SSID**, verifies the selected networks and dates, and checks that scheduling, email and automatic export are off. It then uses AirWave's **Add and Run**, which saves a report definition on the server.
+5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. If the session is interrupted or the result is ambiguous, check the AirWave Generated list before trying again. Closing the window does not cancel an already submitted report.
 
 ## Certificate warnings
 
@@ -24,4 +24,4 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-The offline fixture exercises both SSID filter styles, multi-selection, widget selection, dates, a pending report and both output links. It uses synthetic data. The screenshots establish labels and workflow only. Test the actual markup, drag handling, Pacific times, generated result, PDF download and printer behavior on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
+The offline fixture exercises sign-in, both SSID filter styles, multi-selection, widgets, calendar dates, a pending report alongside an older run, and PDF preview. It uses synthetic data. The screenshots establish labels and workflow only. Test the actual markup, drag handling, Pacific times, generated result, PDF download and saving on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

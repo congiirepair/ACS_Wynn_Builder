@@ -1,4 +1,5 @@
 #include "AirWaveReports.h"
+#include "PasswordField.h"
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDateTimeEdit>
@@ -14,6 +15,17 @@
 #include <QDir>
 #include <QLabel>
 #include <QPointer>
+#include <QProgressBar>
+#include <QFileDialog>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QRegularExpression>
+#ifdef ACS_FORM_CHECKS
+#include <QPdfWriter>
+#include <QPainter>
+#include <QBuffer>
+#endif
+#include <QElapsedTimer>
 #include <QPushButton>
 #include <QScreen>
 #include <QStandardPaths>
@@ -96,12 +108,12 @@ QUrl requestUrl(Request *request) {
     return url;
 }
 
-// Only the report title, Pacific wall times and checked SSIDs go back to AirWave.
+// AirWave treats both dates as Pacific midnight boundaries.
 QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     QDialog dialog(parent);
     dialog.setObjectName("airWaveSelection");
-    dialog.setWindowTitle("Stations Casinos | Custom report");
-    dialog.resize(500,540);
+    dialog.setWindowTitle("Stations Casinos | Generate Report");
+    dialog.resize(QSize(540,590).boundedTo(parent->screen()->availableGeometry().size()-QSize(32,76)));
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(20,16,20,16);
     layout->setSpacing(9);
@@ -109,22 +121,32 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     heading->setObjectName("panelTitle");
     layout->addWidget(heading);
     auto *form = new QFormLayout;
-    auto *title = new QLineEdit;
-    title->setObjectName("reportTitle");
-    form->addRow("Report title",title);
-    auto *start = new QDateTimeEdit;
-    auto *end = new QDateTimeEdit;
+    auto *start = new QDateEdit;
+    auto *end = new QDateEdit;
+    start->setObjectName("reportStart");
+    end->setObjectName("reportEnd");
     const QTimeZone pacific("America/Los_Angeles");
     const auto today = QDateTime::currentDateTimeUtc().toTimeZone(pacific).date();
     for (auto *field : {start,end}) {
-        field->setTimeZone(pacific);
         field->setCalendarPopup(true);
-        field->setDisplayFormat("MMM d, yyyy   h:mm AP");
-        field->setDateTime(QDateTime(field==start ? today.addDays(-1) : today,QTime(0,0),pacific));
+        field->setDisplayFormat("MMM d, yyyy");
+        field->setDate(field==start ? today.addDays(-1) : today);
     }
-    form->addRow("Start (Pacific)",start);
-    form->addRow("End (Pacific)",end);
+    form->addRow("Start date",start);
+    form->addRow("End date",end);
+    form->addRow("",new QLabel("Midnight to midnight · Pacific time"));
     layout->addLayout(form);
+    auto *ranges = new QHBoxLayout;
+    for (const int days : {1,7,30}) {
+        auto *range = new QPushButton(days==1 ? "Yesterday" : QString("Last %1 days").arg(days));
+        range->setAutoDefault(false);
+        ranges->addWidget(range);
+        QObject::connect(range,&QPushButton::clicked,&dialog,[=] {
+            start->setDate(today.addDays(-days));
+            end->setDate(today);
+        });
+    }
+    layout->addLayout(ranges);
     auto *search = new QLineEdit;
     search->setPlaceholderText("Search SSIDs");
     search->setClearButtonEnabled(true);
@@ -134,35 +156,43 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     list->setSelectionMode(QAbstractItemView::NoSelection);
     list->setStyleSheet("QListWidget { background:#101929; border:1px solid #34455e; }"
                         "QListWidget::item { padding:5px; }");
-    const auto checked = choices.value("checked").toArray();
     for (const auto &ssid : choices.value("ssids").toArray()) {
         auto *item = new QListWidgetItem(ssid.toString(),list);
-        item->setCheckState(checked.contains(ssid) ? Qt::Checked : Qt::Unchecked);
+        item->setCheckState(Qt::Unchecked);
     }
     layout->addWidget(list,1);
     auto *feedback = new QLabel;
+    feedback->setMaximumHeight(60);
     feedback->setWordWrap(true);
     feedback->setTextFormat(Qt::PlainText);
     layout->addWidget(feedback);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-    auto *fill = buttons->addButton("Fill for review",QDialogButtonBox::AcceptRole);
+    auto *fill = buttons->addButton("Generate Report",QDialogButtonBox::AcceptRole);
+    fill->setAutoDefault(false);
+    fill->setDefault(false);
     fill->setObjectName("fillReport");
     layout->addWidget(buttons);
     QJsonArray selected;
+    QString title;
     auto validate = [&] {
         selected = {};
         for (int i=0;i<list->count();++i)
             if (list->item(i)->checkState()==Qt::Checked) selected.append(list->item(i)->text());
-        const bool valid = pacific.isValid() && start->dateTime() < end->dateTime();
-        feedback->setText(!valid ? "Choose an end time after the start." :
-            QString("%1 selected for one report").arg(selected.size()));
-        fill->setEnabled(valid && !title->text().trimmed().isEmpty() && !selected.isEmpty());
+        const bool valid = pacific.isValid() && start->date() < end->date();
+        QStringList names;
+        for (const auto &ssid : selected) names.append(ssid.toString());
+        title=names.join(", ");
+        feedback->setToolTip(title.toHtmlEscaped());
+        feedback->setText(!valid ? "Choose an end date after the start date." :
+            names.isEmpty() ? "Select at least one SSID." :
+            QString("%1 selected · %2").arg(names.size()).arg(feedback->fontMetrics().elidedText(
+                title, Qt::ElideRight, dialog.width()-145)));
+        fill->setEnabled(valid && !title.trimmed().isEmpty() && !selected.isEmpty());
     };
     QObject::connect(search,&QLineEdit::textChanged,&dialog,[list](const QString &query) {
         for (int i=0;i<list->count();++i)
             list->item(i)->setHidden(!list->item(i)->text().contains(query,Qt::CaseInsensitive));
     });
-    QObject::connect(title,&QLineEdit::textChanged,&dialog,validate);
     QObject::connect(list,&QListWidget::itemChanged,&dialog,validate);
     for (auto *field : {start,end})
         QObject::connect(field,&QDateTimeEdit::dateTimeChanged,&dialog,validate);
@@ -170,103 +200,196 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     validate();
     if (dialog.exec()!=QDialog::Accepted || !fill->isEnabled()) return {};
-    return {{"title",title->text().trimmed()},{"ssids",selected},
-            {"start",start->dateTime().toString("MM/dd/yyyy HH:mm")},
-            {"end",end->dateTime().toString("MM/dd/yyyy HH:mm")}};
+    return {{"title",title},{"ssids",selected},
+            {"start",start->date().toString("MM/dd/yyyy")+" 00:00"},
+            {"end",end->date().toString("MM/dd/yyyy")+" 00:00"}};
 }
 
-// The only input is the window owner. AirWave handles the sign-in directly.
-// Keep the browser alive only while this modal window exists.
+// The private browser stays hidden for all server pages. Only the locally
+// downloaded PDF can be shown inside this window.
 class ReportWindow final : public QDialog {
     QWidget *host;
     QLabel *status;
-    QPushButton *back, *print, *retry, *proceed;
+    QPushButton *retry, *proceed, *prepare, *save;
+    QWidget *login, *progress;
+    QLabel *phase;
+    QLineEdit *username, *password;
+    QTemporaryDir files;
+    QString pdfPath;
+    QUrl preview;
+    ComPtr<ICoreWebView2DownloadOperation> download;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_16> browser;
     bool blocked = false;
     bool certificateBlocked = false;
     bool confirmed = false;
+    bool exporting = false;
     bool pinMatched = false;
     QUrl navigation;
     bool initialized = false;
-    QPushButton *prepare, *pdf;
     int generation = 0;
     int steps = 0;
-    bool guiding = false;
+    enum class Mode { SignIn, SigningIn, Prepare, Fill, Track, Preview, Idle };
+    Mode mode = Mode::SignIn;
+    QElapsedTimer elapsed;
     QString previous, reportTitle;
-    QJsonObject draft;
+    QJsonObject draft, tracking;
+
+    void hidePages() {
+        if (controller) controller->put_IsVisible(FALSE);
+        host->hide();
+        progress->hide();
+        login->hide();
+        password->clear();
+    }
+
+    void busy(const QString &label) {
+        hidePages();
+        phase->setText(label);
+        progress->show();
+        prepare->hide();
+    }
+    void beginReport() {
+        resetActions();
+        mode=Mode::Prepare;
+        steps=0;
+        previous.clear();
+        draft={};
+        reportTitle.clear();
+        elapsed.start();
+        status->setText("Stations Casinos");
+        busy("Loading report options…");
+        run("prepare");
+    }
+    void later(const QString &command,int ms) {
+        const int current=generation;
+        QTimer::singleShot(ms,this,[this,current,command]{
+            if (current==generation) run(command);
+        });
+    }
 
     void resetActions() {
         ++generation;
         proceed->hide();
         pinMatched=false;
         prepare->hide();
-        print->hide();
-        pdf->hide();
-        print->setEnabled(false);
+        save->hide();
     }
     void manual(const QString &reason) {
-        guiding = false;
-        draft = {};
-        prepare->show();
+        const bool pending=mode==Mode::Track;
+        mode=Mode::Idle;
+        resetActions();
+        draft={};
+        hidePages();
         static const QMap<QString,QString> hints{
-            {"widgets","Drag Client Count and Usage by SSID into Selected Options, then try again."},
-            {"custom","Choose Custom in a new Report Definition, then try again."},
-            {"existing","Use a blank report definition. Your current title was left intact."},
-            {"filter","Set the SSID filter to Selected, then try again."},
-            {"ssids","Select the SSIDs manually in AirWave. The checklist could not be verified."},
-            {"changed","Verify the SSIDs and dates in AirWave before submitting. No report was sent."},
-            {"detail","Open a completed report to use its print or PDF link."}
+            {"widgets","Couldn’t select Client Count and Usage by SSID."},
+            {"custom","Couldn’t open a blank Custom report."},
+            {"existing","AirWave returned a saved definition. It was left unchanged."},
+            {"filter","Couldn’t set the SSID filter."},
+            {"ssids","Couldn’t verify the Stations SSID list."},
+            {"changed","The selection or dates changed. Nothing was submitted."},
+            {"delivery","Couldn’t verify scheduling, email and export were off. Nothing was submitted."},
+            {"dates","Couldn’t verify the report dates."},
+            {"signin","Couldn’t verify the Stations sign-in form."}
         };
-        status->setText(hints.value(reason,"Open Reports → Definitions → Add, or complete the form in AirWave."));
+        if (pending) {
+            status->setText(QString("Couldn’t confirm the PDF for “%1”. Check Generated before submitting again.").arg(reportTitle));
+        } else {
+            status->setText(hints.value(reason,"Couldn’t verify the AirWave report page."));
+            retry->show();
+        }
     }
     void handleResult(const QJsonObject &result) {
         const auto page = result["page"].toString();
-        if (page=="advance" && guiding && ++steps<=9) {
-            previous = result["step"].toString();
-            const int current = generation;
-            QTimer::singleShot(650,this,[this,current]{
-                if (generation==current && guiding)
-                    run(previous=="verify" ? "verify" : "prepare");
-            });
+        const auto reason = result["reason"].toString();
+        if (page=="signingIn") return later("inspect",1000);
+        if (page=="login") {
+            if (mode==Mode::Track) return manual("session");
+            const bool failed=mode==Mode::SigningIn;
+            if (failed && elapsed.elapsed()<2500) return later("inspect",500);
+            mode=Mode::SignIn;
+            draft={};
+            hidePages();
+            login->show();
+            status->setText(failed ? "Sign-in didn’t complete. Check your credentials." : "Stations Casinos");
+            (username->text().isEmpty() ? username : password)->setFocus();
             return;
         }
-        guiding = false;
-        if (page=="choose") {
-            const int current = generation;
-            draft = chooseReport(this,result);
-            if (current!=generation) { draft={}; return; }
-            if (!draft.isEmpty()) {
-                guiding = true;
+        if (mode==Mode::Track) {
+            if (page=="matched" && !exporting) {
+                exporting=true;
+                busy("Requesting PDF…");
+                run("export");
+                return;
+            }
+            if (page=="exporting") { busy("Opening PDF…"); return; }
+            if (page=="manual" && reason!="unsure" && reason!="different" && reason!="list" &&
+                reason!="site" && !reason.isEmpty()) {
+                mode=Mode::Idle;
+                return manual(reason);
+            }
+            if ((page!="waiting" && page!="opening") || elapsed.elapsed()>=300000)
+                return manual("unsure");
+            busy(page=="opening" ? "Opening report…" : "Waiting for AirWave…");
+            status->setText(reportTitle);
+            later(page=="opening" ? "watch" : "refresh",page=="opening" ? 1000 : 5000);
+            return;
+        }
+        if (mode==Mode::SignIn || mode==Mode::SigningIn) {
+            if (page=="loading" && ++steps<=30) return later("inspect",500);
+            if (page=="home" || page=="definitions" || page=="form" || page=="generated")
+                return beginReport();
+        }
+        if (mode==Mode::Prepare) {
+            if (++steps>45 || elapsed.elapsed()>30000) return manual(reason);
+            if (page=="advance") {
+                previous=result["step"].toString();
+                if (previous=="filter") busy("Loading SSIDs…");
+                else if (previous=="Client Count" || previous=="Usage by SSID") busy("Selecting report widgets…");
+                return later("prepare",500);
+            }
+            if (page=="loading" || (page=="manual" &&
+                (reason=="custom" || reason=="filter" || reason=="ssids" || reason=="widgets" || reason=="dates"))) {
+                if (elapsed.elapsed()<12000) return later("prepare",500);
+            }
+            if (page=="choose") {
+                progress->hide();
+                const int current=generation;
+                draft=chooseReport(this,result);
+                if (current!=generation) { draft={}; return; }
+                if (draft.isEmpty()) {
+                    mode=Mode::Idle;
+                    hidePages();
+                    prepare->show();
+                    status->setText("Report canceled");
+                    return;
+                }
+                mode=Mode::Fill;
+                busy("Checking SSIDs and dates…");
                 run("fill");
                 return;
             }
-            status->setText("Finish the Custom report in AirWave or prepare it again.");
-        } else if (page=="review") {
-            reportTitle = draft["title"].toString();
-            status->setText(QString("Check %1 SSID(s) and dates, then select Add and Run.")
-                            .arg(draft["ssids"].toArray().size()));
-            draft = {};
-            return;
-        } else if (page=="detail") {
-            status->setText("Verify the SSIDs and dates before printing.");
-            print->setEnabled(true);
-            print->show();
-            pdf->show();
-            return;
-        } else if (page=="login") {
-            status->setText("Sign in to AirWave.");
-            return;
-        } else if (page=="generated" || page=="pending") {
-            status->setText(page=="pending" ? "Report pending. Open its title when complete." :
-                             "Open the completed report for your SSIDs and dates.");
-        } else if (page=="home" || page=="definitions" || page=="form") {
-            status->setText("Custom report · Client Count and Usage by SSID");
-        } else {
-            manual(result["reason"].toString());
+        }
+        if (mode==Mode::Fill && page=="advance" && result["step"].toString()=="verify") {
+            const int current=generation;
+            QTimer::singleShot(650,this,[this,current] {
+                if (current!=generation || mode!=Mode::Fill || draft.isEmpty()) return;
+                // Switch to read-only tracking before the click can navigate.
+                reportTitle=draft["title"].toString();
+                tracking=draft;
+                tracking["since"]=QDateTime::currentMSecsSinceEpoch()/60000*60000;
+                mode=Mode::Track;
+                QTimer::singleShot(300000,this,[this,runId=tracking["since"].toInteger()]{
+                    if (mode==Mode::Track && tracking["since"].toInteger()==runId) manual("timeout");
+                });
+                elapsed.start();
+                busy("Submitting report…");
+                run("submit");
+                draft={};
+            });
             return;
         }
-        prepare->show();
+        manual(reason);
     }
     void run(const QString &command) {
         if (!browser || blocked) return;
@@ -283,10 +406,14 @@ class ReportWindow final : public QDialog {
 #endif
         QFile source(":/airwave/AirWaveForm.js");
         if (!source.open(QIODevice::ReadOnly)) return manual({});
-        QJsonObject input = draft;
+        QJsonObject input = (command=="watch" || command=="refresh" || command=="export") ? tracking : draft;
+        if (command=="signin") {
+            input["user"]=username->text().trimmed();
+            input["secret"]=password->text();
+            password->clear();
+        }
         input["command"] = command;
         input["previous"] = previous;
-        if (command=="inspect") input["title"] = reportTitle;
         const auto js = "(" + source.readAll() + "\n)(" + QJsonDocument(input).toJson(QJsonDocument::Compact)
             + (offline ? ",true)" : ",false)");
         const int current = ++generation;
@@ -306,11 +433,66 @@ class ReportWindow final : public QDialog {
     }
 
 
+    void checkDownload() {
+        if (!download || mode!=Mode::Track) return;
+        COREWEBVIEW2_DOWNLOAD_STATE state{};
+        if (FAILED(download->get_State(&state)) || state==COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED)
+            return manual("pdf");
+        if (state==COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) {
+            QTimer::singleShot(200,this,[this]{ checkDownload(); });
+            return;
+        }
+        download.Reset();
+        QFile file(pdfPath);
+        if (!file.open(QIODevice::ReadOnly) || !file.read(5).startsWith("%PDF-") ||
+            !file.seek(qMax<qint64>(0,file.size()-2048)) || !file.readAll().contains("%%EOF"))
+            return manual("pdf");
+        file.close();
+        preview=QUrl::fromLocalFile(pdfPath);
+        mode=Mode::Preview;
+        resetActions();
+        if (FAILED(browser->Navigate(preview.toString(QUrl::FullyEncoded).toStdWString().c_str())))
+            showPreview(false);
+    }
+    void showPreview(bool ok) {
+        if (ok) {
+            progress->hide();
+            host->show();
+            fit();
+            controller->put_IsVisible(TRUE);
+        } else hidePages();
+        status->setText(ok ? reportTitle : "Preview unavailable. Save the PDF to open it.");
+        save->show();
+        prepare->show();
+    }
+    void savePdf() {
+        QString name=reportTitle;
+        name.replace(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"),"_");
+        QFileDialog chooser(this,"Save report",QString(),"PDF (*.pdf)");
+        chooser.setAcceptMode(QFileDialog::AcceptSave);
+        chooser.setDefaultSuffix("pdf");
+        chooser.selectFile(name+".pdf");
+        if (chooser.exec()!=QDialog::Accepted || chooser.selectedFiles().isEmpty()) return;
+        const auto path=chooser.selectedFiles().first();
+        if (!path.endsWith(".pdf",Qt::CaseInsensitive)) {
+            status->setText("Choose a filename ending in .pdf.");
+            return;
+        }
+        QFile src(pdfPath);
+        QSaveFile dest(path);
+        bool ok=src.open(QIODevice::ReadOnly) && dest.open(QIODevice::WriteOnly);
+        while (ok && !src.atEnd()) {
+            const auto part=src.read(65536);
+            ok=!part.isEmpty() && dest.write(part)==part.size();
+        }
+        status->setText(ok && dest.commit() ? "PDF saved" : "Couldn’t save the PDF. Choose another location.");
+    }
     void fit() {
         if (!controller) return;
         RECT bounds{};
-        if (GetClientRect(reinterpret_cast<HWND>(host->winId()),&bounds))
-            controller->put_Bounds(bounds);
+        if (host->isHidden()) bounds={0,0,1280,800};
+        else if (!GetClientRect(reinterpret_cast<HWND>(host->winId()),&bounds)) return;
+        controller->put_Bounds(bounds);
     }
     bool eventFilter(QObject *obj,QEvent *event) override {
         if (obj == host && (event->type()==QEvent::Resize || event->type()==QEvent::DevicePixelRatioChange))
@@ -322,8 +504,6 @@ class ReportWindow final : public QDialog {
         qWarning("Offline WebView2 initialization failed at %s", !controller ? "startup" : "attach");
 #endif
         status->setText("AirWave needs a working Microsoft Edge WebView2 Runtime. Close this window and check with IT.");
-        print->setEnabled(false);
-        back->setEnabled(false);
     }
     void start() {
         const auto path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -357,7 +537,8 @@ class ReportWindow final : public QDialog {
     }
     void outsideSite() {
         resetActions();
-        guiding=false;
+        hidePages();
+        mode=Mode::Idle;
         blocked = true;
         status->setText("Navigation stopped. Only the Stations AirWave site is enabled.");
         retry->show();
@@ -365,17 +546,32 @@ class ReportWindow final : public QDialog {
     void openHome() {
         resetActions();
         certificateBlocked=false;
-        guiding=false;
+        exporting=false;
+        tracking={};
+        hidePages();
+        mode=Mode::SignIn;
+        steps=0;
+        previous.clear();
+        reportTitle.clear();
         draft={};
         retry->hide();
-        print->setEnabled(false);
-        status->setText("Opening AirWave…");
+        status->setText("Stations Casinos");
+        busy("Connecting to AirWave…");
 #ifdef ACS_FORM_CHECKS
         QFile fixture(":/airwave/AirWaveFixture.html");
         if (!fixture.open(QIODevice::ReadOnly)) return unavailable();
         QFile script(":/airwave/AirWaveForm.js");
         if (!script.open(QIODevice::ReadOnly)) return unavailable();
-        const auto html=QString::fromUtf8(fixture.readAll().replace("/*FORM_SCRIPT*/",script.readAll())).toStdWString();
+        QByteArray pdfData;
+        QBuffer buffer(&pdfData);
+        buffer.open(QIODevice::WriteOnly);
+        {
+            QPdfWriter writer(&buffer);
+            QPainter painter(&writer);
+            painter.drawText(100,500,"Offline report");
+        }
+        const auto html=QString::fromUtf8(fixture.readAll().replace("/*FORM_SCRIPT*/",script.readAll())
+            .replace("/*PDF_DATA*/",pdfData.toBase64())).toStdWString();
         const HRESULT result=browser->NavigateToString(html.c_str());
 #elif defined(ACS_QA_BUILD)
         const HRESULT result = browser->NavigateToString(L"<title>Offline</title><p>Offline browser check</p>");
@@ -386,17 +582,20 @@ class ReportWindow final : public QDialog {
         if (FAILED(result)) connectionError();
     }
     void connectionError() {
-        status->setText("Can’t reach Stations AirWave. Connect to the company VPN and retry.");
-        print->setEnabled(false);
+        const bool pending=mode==Mode::Track;
+        mode=Mode::Idle;
+        hidePages();
+        status->setText(pending ? QString("Connection lost. Check Generated for “%1” before trying again.").arg(reportTitle)
+            : "Can’t reach Stations AirWave. Connect to the company VPN and retry.");
         retry->show();
     }
     void certificateError(COREWEBVIEW2_WEB_ERROR_STATUS reason) {
         resetActions();
         blocked = certificateBlocked = true;
-        guiding = false;
+        mode=Mode::Idle;
+        hidePages();
         draft = {};
         controller->put_IsVisible(FALSE);
-        back->setEnabled(false);
         status->setText(QString("%1 Share WebView2 code %2 and the site name with IT. Retry after correction.")
             .arg(certificateProblem(reason)).arg(int(reason)));
         retry->show();
@@ -430,6 +629,7 @@ class ReportWindow final : public QDialog {
             FAILED(settings->put_AreHostObjectsAllowed(FALSE)) ||
             FAILED(settings->put_IsWebMessageEnabled(FALSE)) ||
             FAILED(settings->put_AreDevToolsEnabled(FALSE)) ||
+            FAILED(settings->put_AreDefaultScriptDialogsEnabled(FALSE)) ||
             FAILED(settings->put_IsBuiltInErrorPageEnabled(FALSE))) return false;
 
         const QPointer<ReportWindow> self(this);
@@ -459,9 +659,32 @@ class ReportWindow final : public QDialog {
                     self->blocked = self->certificateBlocked = false;
                     self->retry->hide();
                     self->status->setText("Opening AirWave…");
-                    self->controller->put_IsVisible(TRUE);
                 }
                 return accepted;
+            });
+        auto downloading=Callback<ICoreWebView2DownloadStartingEventHandler>(
+            [self](ICoreWebView2*,ICoreWebView2DownloadStartingEventArgs *args)->HRESULT {
+                ComPtr<ICoreWebView2DownloadOperation> operation;
+                LPWSTR raw=nullptr;
+                if (!self || self->mode!=Mode::Track || !self->exporting || self->blocked || self->download ||
+                    !self->files.isValid() || FAILED(args->get_DownloadOperation(&operation)) ||
+                    !operation || FAILED(operation->get_Uri(&raw))) return args->put_Cancel(TRUE);
+                const QUrl uri(QString::fromWCharArray(raw),QUrl::StrictMode);
+                CoTaskMemFree(raw);
+                bool accept=allowed(uri);
+#ifdef ACS_FORM_CHECKS
+                accept=uri.scheme()=="blob";
+#endif
+                const auto path=self->files.filePath("report-"+QString::number(self->generation)+".pdf");
+                if (!accept || FAILED(args->put_Handled(TRUE)) ||
+                    FAILED(args->put_ResultFilePath(QDir::toNativeSeparators(path).toStdWString().c_str())))
+                    return args->put_Cancel(TRUE);
+                self->download=operation;
+                self->pdfPath=path;
+                ++self->generation;
+                self->busy("Opening PDF…");
+                QTimer::singleShot(200,self,[self]{ self->checkDownload(); });
+                return S_OK;
             });
         // WebView2 releases these handlers on controller Close().
         auto starting = Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -471,6 +694,10 @@ class ReportWindow final : public QDialog {
 #if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
                 allow = url == QUrl("about:blank") || url.scheme() == "data";
 #endif
+                if (self && self->mode==Mode::Preview) {
+                    if (self->preview.isEmpty() || url!=self->preview) args->put_Cancel(TRUE);
+                    return S_OK;
+                }
                 if (!self || self->certificateBlocked || !allow) {
                     args->put_Cancel(TRUE);
                     if (self && !self->certificateBlocked) self->outsideSite();
@@ -479,19 +706,17 @@ class ReportWindow final : public QDialog {
                 self->blocked = false;
                 self->navigation = url;
                 self->resetActions();
-                if (!self->draft.isEmpty()) {
-                    self->guiding=false;
-                    self->draft={};
-                }
+                if (self->mode==Mode::Fill) self->mode=Mode::Idle;
+                self->draft={};
                 self->retry->hide();
                 self->status->setText("Loading AirWave…");
-                self->print->setEnabled(false);
+                self->busy("Loading…");
                 return S_OK;
             });
         auto popup = Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
                 args->put_Handled(TRUE);
-                if (!self || self->certificateBlocked) return S_OK;
+                if (!self || self->certificateBlocked || self->mode==Mode::Preview) return S_OK;
                 const QUrl url = requestUrl(args);
                 if (!allowed(url)) self->outsideSite();
                 else QTimer::singleShot(0,self,[self,url]{
@@ -500,35 +725,39 @@ class ReportWindow final : public QDialog {
                 return S_OK;
             });
         auto completed = Callback<ICoreWebView2NavigationCompletedEventHandler>(
-            [self](ICoreWebView2 *web,ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
-                if (!self) return S_OK;
-                BOOL ok = FALSE, history = FALSE;
+            [self](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+                if (!self || self->blocked || self->download) return S_OK;
+                BOOL ok = FALSE;
                 args->get_IsSuccess(&ok);
-                web->get_CanGoBack(&history);
-                if (self->blocked) return S_OK;
-                self->back->setEnabled(history);
+                if (self->mode==Mode::Preview) {
+                    LPWSTR raw=nullptr;
+                    const bool local=SUCCEEDED(self->browser->get_Source(&raw)) &&
+                        QUrl(QString::fromWCharArray(raw))==self->preview;
+                    CoTaskMemFree(raw);
+                    if (local) self->showPreview(ok);
+                    return S_OK;
+                }
                 if (ok) {
-                    self->controller->put_IsVisible(TRUE);
-                    self->run(self->guiding ? "prepare" : "inspect");
+                    self->run(self->mode==Mode::Track ? "watch" :
+                              self->mode==Mode::Prepare ? "prepare" : "inspect");
                 } else {
                     COREWEBVIEW2_WEB_ERROR_STATUS reason = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                     args->get_WebErrorStatus(&reason);
                     if (reason == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) {
-                        self->status->setText("Navigation canceled. Check for an AirWave download.");
-                        self->guiding=false;
-                        self->run("inspect");
+                        if (self->mode!=Mode::Track) self->connectionError();
                     } else if (!certificateProblem(reason).isEmpty()) {
                         self->certificateError(reason);
                     } else self->connectionError();
                 }
                 return S_OK;
             });
-        if (FAILED(browser->add_ServerCertificateErrorDetected(certificate.Get(),&token)) ||
+        if (FAILED(browser->add_DownloadStarting(downloading.Get(),&token)) ||
+            FAILED(browser->add_ServerCertificateErrorDetected(certificate.Get(),&token)) ||
             FAILED(browser->add_NavigationStarting(starting.Get(),&token)) ||
             FAILED(browser->add_NewWindowRequested(popup.Get(),&token)) ||
             FAILED(browser->add_NavigationCompleted(completed.Get(),&token))) return false;
         fit();
-        controller->put_IsVisible(TRUE);
+        controller->put_IsVisible(FALSE);
 #ifdef ACS_FORM_CHECKS
         const QUrl stations("https://airwave.coxhn.net/");
         const auto invalid=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
@@ -559,7 +788,7 @@ class ReportWindow final : public QDialog {
             if (matchesStations(stations,failure,pin,during) != (failure==invalid || failure==mismatch))
                 return false;
             if (!certificateBlocked || !retry->isVisible() || prepare->isVisible() ||
-                proceed->isVisible() || pdf->isVisible() || print->isVisible() || certificateProblem(failure).isEmpty() ||
+                proceed->isVisible() || save->isVisible() || certificateProblem(failure).isEmpty() ||
                 !status->text().contains(QString("code %1 ").arg(int(failure)))) return false;
         }
         certificateBlocked = blocked = false;
@@ -574,7 +803,7 @@ public:
         setObjectName("stationsReports");
         setWindowTitle("Stations Casinos | AirWave Reports");
         setWindowFlag(Qt::WindowMaximizeButtonHint);
-        resize(QSize(1220,820).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
+        resize(QSize(860,740).boundedTo(screen()->availableGeometry().size()-QSize(40,80)));
         auto *root = new QVBoxLayout(this);
         root->setContentsMargins(0,0,0,0);
         root->setSpacing(0);
@@ -587,12 +816,12 @@ public:
             bar->addWidget(b);
             return b;
         };
-        back = button("Back");
-        back->setEnabled(false);
-        auto *site = new QLabel(stationsHost);
+        auto *site = new QLabel("AirWave Reports");
+        site->setToolTip(stationsHost);
         site->setObjectName("panelTitle");
         bar->addWidget(site);
         status = new QLabel("Opening AirWave…");
+        status->setTextFormat(Qt::PlainText);
         status->setObjectName("reportStatus");
         status->setTextInteractionFlags(Qt::TextSelectableByMouse);
         status->setWordWrap(true);
@@ -617,34 +846,74 @@ public:
             confirmed=true;
             openHome();
         });
-        prepare = button("Prepare report");
+        prepare = button("New report");
         prepare->setObjectName("airWavePrepare");
-        connect(prepare,&QPushButton::clicked,this,[this] {
-            resetActions();
-            status->setText("Preparing Custom report…");
-            guiding=true;
-            steps=0;
-            previous.clear();
-            draft={};
-            run("prepare");
-        });
-        pdf = button("PDF export");
-        pdf->setObjectName("airWavePdf");
-        print = button("Print report");
-        print->setObjectName("airWavePrint");
+        connect(prepare,&QPushButton::clicked,this,[this] { openHome(); });
+        save=button("Save PDF");
+        save->setObjectName("airWaveSave");
+        connect(save,&QPushButton::clicked,this,[this] { savePdf(); });
         resetActions();
         connect(button("Close"),&QPushButton::clicked,this,&QDialog::reject);
-        connect(back,&QPushButton::clicked,this,[this] {
-            guiding=false;
-            draft={};
-            if (browser) browser->GoBack();
+        login=new QWidget;
+        login->setFixedWidth(340);
+        auto *fields=new QVBoxLayout(login);
+        fields->setSpacing(10);
+        auto *heading=new QLabel("Sign in to AirWave");
+        heading->setObjectName("panelTitle");
+        heading->setAlignment(Qt::AlignCenter);
+        fields->addWidget(heading);
+        fields->addWidget(new QLabel(stationsHost),0,Qt::AlignCenter);
+        fields->addSpacing(8);
+        fields->addWidget(new QLabel("Username"));
+        username=new QLineEdit;
+        username->setObjectName("airWaveUser");
+        fields->addWidget(username);
+        fields->addWidget(new QLabel("Password"));
+        password=new QLineEdit;
+        password->setObjectName("airWaveSecret");
+        configurePasswordField(password,PasswordKind::Controller);
+        fields->addWidget(password);
+        fields->addSpacing(8);
+        auto *signin=new QPushButton("Sign in");
+        signin->setObjectName("airWaveSignIn");
+        signin->setAutoDefault(false);
+        fields->addWidget(signin);
+        root->addWidget(login,1,Qt::AlignCenter);
+        login->hide();
+        connect(username,&QLineEdit::returnPressed,password,[this]{ password->setFocus(); });
+        connect(password,&QLineEdit::returnPressed,signin,&QPushButton::click);
+        connect(signin,&QPushButton::clicked,this,[this]{
+            if (mode!=Mode::SignIn || !login->isVisible() || !browser || blocked) return;
+            if (username->text().trimmed().isEmpty() || password->text().isEmpty()) {
+                status->setText("Enter your AirWave username and password.");
+                return;
+            }
+            mode=Mode::SigningIn;
+            steps=0;
+            elapsed.start();
+            run("signin");
+            if (mode==Mode::SigningIn) busy("Signing in…");
         });
-        connect(pdf,&QPushButton::clicked,this,[this] { run("pdf"); });
-        connect(print,&QPushButton::clicked,this,[this] { run("print"); });
         host = new QWidget(this);
+        host->setObjectName("reportPreview");
         host->setAttribute(Qt::WA_NativeWindow);
         host->installEventFilter(this);
         root->addWidget(host,1);
+        host->hide();
+        progress=new QWidget(this);
+        auto *center=new QVBoxLayout(progress);
+        center->addStretch();
+        phase=new QLabel;
+        phase->setObjectName("panelTitle");
+        center->addWidget(phase,0,Qt::AlignCenter);
+        auto *barProgress=new QProgressBar;
+        barProgress->setTextVisible(false);
+        barProgress->setRange(0,0);
+        barProgress->setFixedSize(240,4);
+        center->addWidget(barProgress,0,Qt::AlignCenter);
+        center->addStretch();
+        root->addWidget(progress,1);
+        progress->hide();
         QTimer::singleShot(0,this,[this] {
             initialized = SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
             if (initialized) start(); else unavailable();
@@ -656,6 +925,7 @@ public:
                 [](HRESULT) -> HRESULT { return S_OK; });
             browser->ClearServerCertificateErrorActions(done.Get());
         }
+        if (download) download->Cancel();
         if (controller) controller->Close();
         browser.Reset();
         controller.Reset();

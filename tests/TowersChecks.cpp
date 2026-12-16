@@ -65,9 +65,11 @@ int main(int argc,char **argv) {
         QObject::connect(&poll,&QTimer::timeout,&window,[&] {
             auto *dialog=window.findChild<QDialog*>("stationsReports");
             if (!dialog) return;
-            auto *print=dialog->findChild<QPushButton*>("airWavePrint");
+            auto *save=dialog->findChild<QPushButton*>("airWaveSave");
+            auto *preview=dialog->findChild<QWidget*>("reportPreview");
+            if (preview->isVisible() && !save->isVisible()) { dialog->reject(); return; }
             auto *retry=dialog->findChild<QPushButton*>("airWaveRetry");
-            if (!retried && retry && retry->isVisible() && print && !print->isEnabled()) {
+            if (!retried && retry && retry->isVisible() && save && !save->isVisible()) {
                 for (auto *label:dialog->findChildren<QLabel*>())
                     retried |= label->text().contains("company VPN");
                 retry->click();
@@ -75,21 +77,30 @@ int main(int argc,char **argv) {
             }
             auto *prepare=dialog->findChild<QPushButton*>("airWavePrepare");
             auto *status=dialog->findChild<QLabel*>("reportStatus");
-            if (!prepared && prepare && prepare->isVisible()) {
-                prepared=true;
-                prepare->click();
+            auto *signin=dialog->findChild<QPushButton*>("airWaveSignIn");
+            if (!prepared && signin->isVisible()) {
+                dialog->findChild<QLineEdit*>("airWaveUser")->setText("operator");
+                auto *secret=dialog->findChild<QLineEdit*>("airWaveSecret");
+                secret->setText("offline-only");
+                signin->click();
+                prepared=secret->text().isEmpty();
                 return;
             }
             if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection"); picker && !filled) {
-                auto *title=picker->findChild<QLineEdit*>("reportTitle");
+                auto *start=picker->findChild<QDateEdit*>("reportStart");
+                auto *end=picker->findChild<QDateEdit*>("reportEnd");
                 auto *list=picker->findChild<QListWidget*>("reportSsids");
                 auto *fill=picker->findChild<QPushButton*>("fillReport");
-                if (!title || !list || !fill || fill->isEnabled() || list->count()!=3) {
+                if (!start || !end || !start->calendarPopup() || !end->calendarPopup() || !list || !fill || fill->isEnabled() || list->count()!=3) {
                     picker->reject();
                     return;
                 }
-                title->setText("Customer's <event>");
                 list->item(0)->setCheckState(Qt::Checked);
+                if (fill->text()!="Generate Report" || !fill->isEnabled()) { picker->reject(); return; }
+                auto validEnd=end->date();
+                end->setDate(start->date());
+                if (fill->isEnabled()) { picker->reject(); return; }
+                end->setDate(validEnd);
                 for (auto *field:picker->findChildren<QLineEdit*>())
                     if (field->placeholderText()=="Search SSIDs") field->setText("second");
                 if (!list->item(0)->isHidden() || list->item(2)->isHidden()) {
@@ -101,13 +112,13 @@ int main(int argc,char **argv) {
                 fill->click();
                 return;
             }
-            if (status && status->text().contains("Check 2 SSID") && !print->isEnabled()) {
+            if (status && status->text()=="Group A, Second & third" && save->isVisible() && preview->isVisible() && prepare->isVisible()) {
                 loaded=true;
                 dialog->reject();
             }
         });
         poll.start(100);
-        QTimer::singleShot(18000,&window,[&]{
+        QTimer::singleShot(28000,&window,[&]{
             if (auto *dialog=window.findChild<QDialog*>("stationsReports")) {
                 qWarning()<<dialog->findChild<QLabel*>("reportStatus")->text();
                 if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection")) picker->reject();
@@ -116,7 +127,7 @@ int main(int argc,char **argv) {
         });
         reports->click();
         CHECK(retried && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
-        puts("PASS offline Stations VPN retry, Custom widgets, SSID filter, combined review and close.");
+        puts("PASS offline login, automatic report setup, midnight dates, combined SSID title, pending, official PDF flow and close.");
         return 0;
     }
     CHECK(reports && !reports->isVisible());

@@ -28,16 +28,54 @@
 <tr><td>Usage by SSID:</td><td><label><input id="column" type=checkbox checked>Interval</label></td></tr>
 <tr><td>Report Start:</td><td><input id="start"></td></tr>
 <tr><td>Report End:</td><td><input id="end" onchange="check()"></td></tr>
+<tr><td>Schedule:</td><td><label><input type=radio name=schedule checked>No</label></td></tr>
+<tr><td>Email Report:</td><td><label><input type=radio name=email checked>No</label></td></tr>
+<tr><td>Export Report:</td><td><label><input type=radio name=export checked>No</label></td></tr>
 </table>
-<button onclick="document.body.innerHTML='Unexpected submission'">Add and Run</button>
+<button onclick="addAndRun()">Add and Run</button>
 </template>
 <script>
-let dragged;
+let dragged, submitted=0;
+function addAndRun() {
+    if (++submitted!==1) throw Error("Resubmitted");
+    const title=document.querySelector("#title").value;
+    const day=id=>document.getElementById(id).value.replace("00:00","12:00 AM PST");
+    const start=day("start"), end=day("end");
+    const now=new Date(Date.now()-8*3600000);
+    const stamp=(now.getUTCMonth()+1)+"/"+now.getUTCDate()+"/"+now.getUTCFullYear()+" "+
+        now.getUTCHours()+":"+String(now.getUTCMinutes()).padStart(2,"0")+" PST";
+    root.innerHTML='<h3>Generated reports:</h3><button>Generated</button><table><tr><th>Generation Time</th>'+
+        '<th>Title</th><th>Type</th><th>Subject</th><th>User</th><th>Report Start</th><th>Report End</th></tr>'+
+        '<tr><td>01/01/2020 12:00 AM PST</td><td></td><td>Custom</td><td>(Multiple...)</td><td>operator</td><td></td><td></td></tr></table>';
+    const old=root.querySelector("tr:last-child");
+    old.cells[1].textContent=title;
+    old.cells[5].textContent=start;
+    old.cells[6].textContent=end;
+    const row=old.cloneNode(true);
+    old.after(row);
+    row.cells[0].textContent="Pending";
+    root.querySelector("button").onclick=()=>{
+        row.cells[0].textContent=stamp;
+        const link=document.createElement("a");
+        link.href="#";
+        link.textContent=title;
+        row.cells[1].replaceChildren(link);
+        link.onclick=()=>{
+            if (submitted!==1) return false;
+            root.innerHTML='<h2></h2><div></div><a download="test.pdf">PDF export</a><button>Print report</button>';
+            root.querySelector("h2").textContent=title+" for SSIDs";
+            root.querySelector("div").textContent=start+" to "+end+" Generated on "+stamp;
+            const bytes=Uint8Array.from(atob("/*PDF_DATA*/"),c=>c.charCodeAt(0));
+            root.querySelector("a").href=URL.createObjectURL(new Blob([bytes],{type:"application/pdf"}));
+            return false;
+        };
+    };
+}
 function check() {
     const selection = [...document.querySelectorAll("#choices input")].map(e=>e.checked);
     const value = id => document.getElementById(id).value;
     if (JSON.stringify(selection)!=="[true,false,true]" || value("filter")!=="Selected" ||
-        !document.querySelector("#column").checked || value("title")!=="Customer's <event>" ||
+        !document.querySelector("#column").checked || value("title")!=="Group A, Second & third" ||
         !value("start").endsWith(" 00:00") || value("start")===value("end")) {
         document.querySelector("#title").value = "Invalid combination";
     }
@@ -58,14 +96,9 @@ try {
     root.innerHTML='<h3>Generated reports:</h3><table><tr><th>Generation Time</th><th>Title</th></tr><tr><td>Pending</td><td>Example</td></tr></table>';
     verify(run("inspect",{title:"Example"}).page==="pending");
     verify(run("inspect",{title:"Other"}).page==="generated");
-    verify(run("print").page==="manual");
-    root.innerHTML='<h3>Generated on Tuesday</h3><a>PDF export</a><button>Print report</button><button>Email this report</button>';
-    const clicks=[];
-    root.querySelectorAll("a,button").forEach(e=>e.onclick=()=>clicks.push(e.innerText));
-    verify(run("inspect").page==="detail" && !clicks.length);
-    run("pdf");
-    run("print");
-    verify(clicks.join(",")==="PDF export,Print report");
+    verify(run("watch",{title:"Example"}).reason==="different");
+    root.innerHTML='<h3>Generated on Tuesday</h3><a>PDF export</a><button>Print report</button>';
+    verify(run("export",{title:"Other report"}).reason==="different");
     root.innerHTML=custom.innerHTML;
     document.getElementById("title").value="Existing";
     verify(run("prepare").reason==="existing");
@@ -78,9 +111,25 @@ try {
     verify(run("fill",{...values,ssids:[]}).reason==="changed");
     verify(run("fill",{...values,ssids:["Missing"]}).reason==="changed");
     verify(!document.querySelector("#choices input:checked"));
+    const request={...values,title:"Group A, Second & third",ssids:["Group A","Second & third"]};
+    verify(run("fill",request).step==="verify");
+    verify(run("submit",{...request,end:values.start}).reason==="changed");
+    root.querySelector("[name=email]").checked=false;
+    verify(run("submit",request).reason==="delivery" && submitted===0);
+    document.getElementById("title").value="";
     document.querySelector("#choices label").lastChild.textContent="Group AA";
     verify(run("prepare").reason==="ssids");
-    root.replaceChildren();
+    root.innerHTML='<form method="post" action="https://example.org/"><input type="text"><input type=password><button>Log In</button></form>';
+    verify(run("signin",{user:"operator",secret:"offline-only"}).reason==="signin");
+    const form=root.querySelector("form");
+    form.removeAttribute("action");
+    form.onsubmit=event=>{
+        event.preventDefault();
+        if (form.elements[0].value==="operator" && form.elements[1].value==="offline-only") {
+            root.innerHTML="";
+            document.querySelector("section").textContent="Reports Log out operator";
+        }
+    };
 } catch (error) {
     document.body.innerHTML="<input type=password>Fixture validation failed";
 }
