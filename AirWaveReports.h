@@ -11,5 +11,5 @@ inline bool allowed(const QUrl &url) {
         && url.port(443) == 443 && url.userInfo().isEmpty();
 }
 
-void openStations(QWidget *parent);
+void chooseController(QWidget *parent);
 }

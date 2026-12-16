@@ -14,6 +14,12 @@ class ReportCatalog final : public QWidget {
     QStringList index;
     int total=0;
     bool loading=false;
+    int checkedCount=0;
+
+    void updateDelete() {
+        remove->setText(checkedCount ? QString("Delete selected (%1)").arg(checkedCount) : "Delete selected");
+        remove->setEnabled(!loading && checkedCount>0);
+    }
 
     void filter() {
         const auto terms=search->text().simplified().split(' ',Qt::SkipEmptyParts);
@@ -23,6 +29,8 @@ class ReportCatalog final : public QWidget {
             for (const auto &term:terms)
                 if (!index[row].contains(term,Qt::CaseInsensitive)) { visible=false; break; }
             table->setRowHidden(row,!visible);
+            auto *item=table->item(row,0);
+            if (!visible && item && item->checkState()==Qt::Checked) item->setCheckState(Qt::Unchecked);
             if (visible) ++matches;
         }
         const int available=qMax(total,table->rowCount());
@@ -31,7 +39,7 @@ class ReportCatalog final : public QWidget {
         open->setEnabled(!selected().isEmpty());
     }
 public:
-    QPushButton *refresh,*open;
+    QPushButton *refresh,*open,*remove;
     explicit ReportCatalog(QWidget *parent):QWidget(parent) {
         setObjectName("generatedReports");
         auto *layout=new QVBoxLayout(this);
@@ -70,19 +78,69 @@ public:
             "color:#eaf2ff;border:1px solid #34455e;selection-background-color:#21578e;"
             "selection-color:white;} QHeaderView::section{background:#1d2c42;color:#d9e7fa;"
             "padding:7px;border:0;border-bottom:1px solid #405572;}");
-        const int widths[]={171,169,88,140,158,158,73,100};
+        const int widths[]={188,169,88,140,158,158,73,100};
         for (int i=0;i<table->columnCount();++i) table->setColumnWidth(i,widths[i]);
         layout->addWidget(table,1);
         open=new QPushButton("Open PDF");
         open->setAutoDefault(false);
         open->setObjectName("openGeneratedPdf");
         open->setEnabled(false);
-        layout->addWidget(open,0,Qt::AlignRight);
+        auto *actions=new QHBoxLayout;
+        layout->addLayout(actions);
+        remove=new QPushButton;
+        remove->setObjectName("deleteReports");
+        remove->setAutoDefault(false);
+        remove->setStyleSheet("QPushButton:enabled { color: #ffb6ae; }");
+        updateDelete();
+        actions->addWidget(remove);
+        actions->addStretch();
+        actions->addWidget(open);
+        connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){
+            if (loading || item->column()!=0) return;
+            checkedCount+=item->checkState()==Qt::Checked ? 1 : -1;
+            updateDelete();
+        });
         connect(search,&QLineEdit::textChanged,this,[this]{ filter(); });
         connect(table,&QTableWidget::itemSelectionChanged,this,[this]{open->setEnabled(!selected().isEmpty());});
         connect(table,&QTableWidget::cellActivated,this,[this](int row,int){
             if (row==table->currentRow()) open->click();
         });
+    }
+    QJsonArray checked() const {
+        QJsonArray items;
+        if (!loading) for (int row=0;row<table->rowCount();++row) {
+            auto *cell=table->item(row,0);
+            if (cell && !table->isRowHidden(row) && cell->checkState()==Qt::Checked &&
+                cell->flags().testFlag(Qt::ItemIsUserCheckable)) items.append(cell->data(Qt::UserRole).toJsonObject());
+        }
+        return items;
+    }
+    bool confirmRemoval(const QJsonArray &items) {
+        QDialog review(this);
+        review.setObjectName("reviewReportRemoval");
+        review.setWindowTitle("Delete generated reports");
+        auto *body=new QVBoxLayout(&review);
+        auto *warning=new QLabel(QString("Permanently delete %1 from AirWave for everyone?\nSaved report definitions will stay in place.")
+            .arg(items.size()==1 ? QString("this generated report") : QString("these %1 generated reports").arg(items.size())));
+        body->addWidget(warning);
+        auto *runs=new QListWidget;
+        runs->setWordWrap(true);
+        for (const auto &row:items) {
+            const auto item=row.toObject();
+            runs->addItem(QStringList{item["title"].toString(),item["time"].toString(),item["owner"].toString(),
+                "ID "+item["id"].toString()}.join("  ·  ")+"\n"+item["from"].toString()+" – "+item["to"].toString());
+        }
+        body->addWidget(runs);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Cancel);
+        auto *confirm=buttons->addButton("Delete from AirWave",QDialogButtonBox::DestructiveRole);
+        confirm->setObjectName("confirmDeleteReports");
+        confirm->setAutoDefault(false);
+        buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+        connect(confirm,&QPushButton::clicked,&review,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject);
+        body->addWidget(buttons);
+        review.resize(620,320);
+        return review.exec()==QDialog::Accepted;
     }
     QJsonObject selected() const {
         const int row=table->currentRow();
@@ -90,8 +148,18 @@ public:
             !table->item(row,0)->isSelected()) return {};
         return table->item(row,0)->data(Qt::UserRole).toJsonObject();
     }
+    void searchTitle(const QString &title) {
+        search->setText(title);
+        search->selectAll();
+    }
+    bool containsId(const QString &id) const {
+        for (int r=0;r<table->rowCount();++r) if (table->item(r,6)->text()==id) return true;
+        return false;
+    }
     void clearRows(bool newSession=false) {
         loading=true;
+        checkedCount=0;
+        updateDelete();
         if (newSession) search->clear();
         refresh->setEnabled(false);
         table->setRowCount(0);
@@ -129,12 +197,23 @@ public:
         filter();
         table->setUpdatesEnabled(true);
     }
-    bool finish() {
+    bool finish(bool complete) {
+        const bool all=complete && table->rowCount()>=total;
+        if (all) {
+            QHash<QString,int> ids;
+            for (int row=0;row<table->rowCount();++row) ++ids[table->item(row,6)->text()];
+            for (int row=0;row<table->rowCount();++row) {
+                auto *cell=table->item(row,0);
+                const auto item=cell->data(Qt::UserRole).toJsonObject();
+                if (item["deletable"].toBool() && ids.value(item["id"].toString())==1)
+                    cell->setCheckState(Qt::Unchecked);
+            }
+        }
         loading=false;
         refresh->setEnabled(true);
         filter();
         search->setFocus();
-        return table->rowCount()>=total;
+        return all;
     }
 };
 }

@@ -135,17 +135,17 @@ QToolButton#removalDateButton:focus { border-color: #edf6ff; }
 
 /* Room WiFi actions */
 QFrame#roomActions { background: transparent; border: none; }
-QFrame#roomActions QPushButton, QPushButton#siteLink {
+QFrame#roomActions QPushButton, QPushButton#siteLink, QPushButton#airWaveReports {
     background: transparent; padding: 8px 5px; text-align: left;
     border: 1px solid transparent; border-radius: 6px; font-size: 14px; font-weight: 500;
 }
 QFrame#roomActions QPushButton { padding: 8px 3px; font-size: 13px; }
-QPushButton#siteLink { padding-left: 13px; }
-QFrame#roomActions QPushButton:hover, QPushButton#siteLink:hover { background: rgba(215,233,255,26); }
+QPushButton#siteLink, QPushButton#airWaveReports { padding-left: 13px; }
+QFrame#roomActions QPushButton:hover, QPushButton#siteLink:hover, QPushButton#airWaveReports:hover { background: rgba(215,233,255,26); }
 QFrame#roomActions QPushButton:checked, QPushButton#siteLink:checked {
     color: white; background: rgba(197,222,255,42); border-color: rgba(199,226,255,64); font-weight: 700;
 }
-QFrame#roomActions QPushButton:focus, QPushButton#siteLink:focus { border-color: #b6dfff; }
+QFrame#roomActions QPushButton:focus, QPushButton#siteLink:focus, QPushButton#airWaveReports:focus { border-color: #b6dfff; }
 QFrame#roomActions QPushButton#removeTab { color: #ffb6ae; }
 QPushButton#siteLink:disabled { color: #94a4bb; }
 QPushButton#quickActions { background: transparent; color: #dce5f7; border-color: transparent; }

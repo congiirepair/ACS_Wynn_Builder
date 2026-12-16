@@ -221,11 +221,12 @@ QJsonObject chooseReport(QWidget *parent, const QJsonObject &choices) {
 }
 
 // The private browser stays hidden for all server pages. Only the locally
-// downloaded PDF can be shown inside this window.
+// downloaded PDF can be shown in the child dialog.
 class ReportWindow final : public QDialog {
-    QWidget *host;
-    QLabel *status;
-    QPushButton *retry, *proceed, *prepare, *save, *recheck, *generated;
+    QWidget *host, *pdfHost;
+    QDialog *pdfWindow;
+    QLabel *status, *pdfStatus;
+    QPushButton *retry, *prepare, *save, *recheck, *generated;
     ReportCatalog *catalog;
     bool newReport=false;
     QSet<QByteArray> catalogPages;
@@ -238,20 +239,23 @@ class ReportWindow final : public QDialog {
     QUrl preview;
     ComPtr<ICoreWebView2DownloadOperation> download;
     ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2Controller> pdfController;
     ComPtr<ICoreWebView2_16> browser;
     bool blocked = false;
     bool certificateBlocked = false;
-    bool confirmed = false;
     bool exporting = false;
-    bool pinMatched = false;
     QUrl navigation;
     bool initialized = false;
     int generation = 0;
     int reportRun = 0;
+    int missedChecks = 0;
+    bool choosingRun = false;
+    QJsonArray deleteQueue, sentRuns;
+    bool confirmPrompt=false;
     int readRetries = 0;
     QString reportPhase;
     int steps = 0;
-    enum class Mode { SignIn, SigningIn, Catalog, Prepare, Fill, Track, Preview, Idle };
+    enum class Mode { SignIn, SigningIn, Catalog, Delete, Prepare, Fill, Track, Preview, Idle };
     Mode mode = Mode::SignIn;
     QElapsedTimer elapsed;
     QString previous, reportTitle;
@@ -299,15 +303,33 @@ class ReportWindow final : public QDialog {
         mode=Mode::Idle;
         ++generation;
         prepare->show();
-        const bool all=catalog->finish();
-        status->setText(complete && all ? "" : "Some reports couldn’t load. Refresh to try again.");
+        const bool all=catalog->finish(complete);
+        if (!sentRuns.isEmpty() || !deleteQueue.isEmpty()) {
+            bool verified=all && !sentRuns.isEmpty();
+            for (const auto &run:sentRuns)
+                if (catalog->containsId(run.toObject()["id"].toString())) verified=false;
+            if (verified && !deleteQueue.isEmpty()) return browseReports(deleteQueue,sentRuns,false);
+            status->setText(verified ? QString("Removed from Generated reports · %1").arg(sentRuns.size()) :
+                "Deletion unverified. Refresh and check the selected IDs before trying again.");
+            deleteQueue={};
+            sentRuns={};
+            catalog->show();
+            progress->hide();
+            return;
+        }
+        status->setText(!complete || !all ? "Some reports couldn’t load. Refresh to try again." :
+            choosingRun ? "Select a finished run or refresh to check for updates." : "");
     }
     void startPageTimeout() {
         QTimer::singleShot(45000,this,[this,id=++pageRequest] {
             if (mode==Mode::Catalog && id==pageRequest) finishCatalog(false);
         });
     }
-    void browseReports() {
+    void browseReports(QJsonArray queue={},QJsonArray sent={},bool verify=false) {
+        confirmPrompt=false;
+        deleteQueue=queue;
+        sentRuns=sent;
+        choosingRun=mode==Mode::Track && !tracking["browsed"].toBool();
         resetActions();
         hidePages();
         newReport=false;
@@ -317,11 +339,48 @@ class ReportWindow final : public QDialog {
         mode=Mode::Catalog;
         catalogPages.clear();
         catalog->clearRows();
-        catalog->show();
+        if (choosingRun) catalog->searchTitle(reportTitle);
+        if (!queue.isEmpty() || !sent.isEmpty()) {
+            busy(verify ? "Checking deleted reports…" : "Checking selected reports…");
+            draft["verify"]=verify;
+        } else catalog->show();
         readRetries=0;
         status->setText("Loading generated reports…");
         startPageTimeout();
         if (!navigateList()) finishCatalog(false);
+    }
+    void verifyRemoval() {
+        if (mode!=Mode::Delete) return;
+        confirmPrompt=false;
+        browseReports(deleteQueue,sentRuns,true);
+    }
+    bool removeOnPage(const QJsonArray &rows) {
+        if (deleteQueue.isEmpty() || draft["verify"].toBool()) return false;
+        QJsonArray batch,remaining;
+        QSet<QString> ids;
+        for (const auto &row:rows) ids.insert(row.toObject()["id"].toString());
+        for (const auto &run:deleteQueue) {
+            if (ids.contains(run.toObject()["id"].toString())) batch.append(run);
+            else remaining.append(run);
+        }
+        if (batch.isEmpty()) return false;
+        // Consume a page once, before clicking. Never replay a destructive
+        // action after a missing callback, a redirect or a server refusal.
+        deleteQueue=remaining;
+        for (const auto &run:batch) sentRuns.append(run);
+        mode=Mode::Delete;
+        draft={{"runs",batch}};
+        confirmPrompt=true;
+        busy("Deleting selected reports…");
+        run("deleteRuns");
+        const int request=++pageRequest;
+        QTimer::singleShot(15000,this,[this,request]{
+            if (mode==Mode::Delete && pageRequest==request) {
+                deleteQueue={};
+                verifyRemoval();
+            }
+        });
+        return true;
     }
     void readPage(const QJsonObject &result) {
         const auto page=result["page"].toString();
@@ -334,8 +393,12 @@ class ReportWindow final : public QDialog {
             if ((!current || current==catalogPages.size()+1) && !catalogPages.contains(hash)) {
                 readRetries=0;
                 catalogPages.insert(hash);
+                if (removeOnPage(rows)) return;
                 catalog->append(rows,result["total"].toInt());
-                if (!result["more"].toBool()) return finishCatalog(true);
+                if (!result["more"].toBool()) {
+                    if (!deleteQueue.isEmpty() && !draft["verify"].toBool()) return finishCatalog(false);
+                    return finishCatalog(true);
+                }
                 if (catalogPages.size()>=500) return finishCatalog(false);
                 startPageTimeout();
                 return later("nextPage",200);
@@ -360,6 +423,7 @@ class ReportWindow final : public QDialog {
         resetActions();
         readRetries=0;
         reportPhase="searching";
+        missedChecks=0;
         tracking.remove("blob");
         mode=Mode::Track;
         exporting=false;
@@ -398,8 +462,6 @@ class ReportWindow final : public QDialog {
         ++generation;
         generated->hide();
         recheck->hide();
-        proceed->hide();
-        pinMatched=false;
         prepare->hide();
         save->hide();
     }
@@ -536,6 +598,23 @@ class ReportWindow final : public QDialog {
         const auto page = result["page"].toString();
         const auto reason = result["reason"].toString();
         const auto issues = result["issues"].toArray();
+        if (mode==Mode::Delete) {
+            confirmPrompt=false;
+            if (page=="deleteSent") {
+                const int request=pageRequest;
+                QTimer::singleShot(1500,this,[this,request]{ if (request==pageRequest) verifyRemoval(); });
+            } else {
+                deleteQueue={};
+                sentRuns={};
+                mode=Mode::Idle;
+                hidePages();
+                status->setText(reason=="deleteControl" ?
+                    "AirWave’s Delete control was unavailable. Check Generated reports." :
+                    "Couldn’t verify the selected runs. Check Generated reports.");
+                generated->show();
+            }
+            return;
+        }
         if (page=="login") {
             if (mode==Mode::Track) return manual("session");
             const bool failed=mode==Mode::SigningIn;
@@ -551,6 +630,11 @@ class ReportWindow final : public QDialog {
         }
         if (mode==Mode::Catalog) return readPage(result);
         if (mode==Mode::Track) {
+            const bool locating=!exporting && !tracking.contains("completed");
+            if (page=="reloadList" && locating) {
+                if (!navigateList()) manual("list");
+                return;
+            }
             if (page=="manual") {
                 if (result["beforeSubmit"].toBool()) {
                     mode=Mode::Idle;
@@ -560,11 +644,15 @@ class ReportWindow final : public QDialog {
                 if (!exporting && (reason=="columns" || reason=="operator" || reason=="pdfLink" ||
                     reason=="detailLink" || reason=="detailTitle" || reason=="detailTime" ||
                     reason=="detailDates") && ++readRetries<=6) return later("watch",500);
+                if (locating && (reason=="different" || reason=="columns" || reason=="operator"))
+                    return browseReports();
                 return manual(reason);
             }
             readRetries=0;
             if (!result["pendingId"].toString().isEmpty()) tracking["pendingId"]=result["pendingId"];
             if (page=="ready" && !tracking.contains("completed") && result["completed"].isObject()) {
+                generated->hide();
+                missedChecks=0;
                 tracking["completed"]=result["completed"];
                 reportPhase="detailLink";
                 busy("Opening report…");
@@ -572,6 +660,7 @@ class ReportWindow final : public QDialog {
                 return;
             }
             if (page=="matched" && !exporting) {
+                generated->hide();
                 exporting=true;
                 reportPhase="pdfFetch";
                 busy("Requesting PDF…");
@@ -597,15 +686,25 @@ class ReportWindow final : public QDialog {
             const auto progressKey=result["progress"].toString();
             if (!exporting && !tracking.contains("completed") && !progressKey.isEmpty())
                 reportPhase=progressKey=="searching" || progressKey=="missing" ? "list" : progressKey;
-            if (tracking["existing"].toBool() && progressKey=="missing" && elapsed.elapsed()>=10000)
-                return manual("list");
+            // Only a confirmed pending row warrants a long wait. Never relax
+            // the identity checks just because a similar title is visible.
+            if (locating && progressKey=="pending") missedChecks=0;
+            else if (locating && progressKey!="submitted" && ++missedChecks>=3)
+                return browseReports();
             if (page=="opening") busy("Opening report…");
-            else if (progressKey=="pending") busy("Report pending…");
+            else if (progressKey=="pending") busy(QString("AirWave pending · %1 s").arg(elapsed.elapsed()/1000));
             else if (progressKey=="link") busy("Waiting for the report link…");
             else if (progressKey=="time") busy("Checking report generation time…");
-            else busy("Looking for the matching report…");
+            else if (progressKey=="submitted") busy("Waiting for AirWave…");
+            else if (locating) busy(QString("Checking Generated reports · %1 of 3").arg(missedChecks));
+            else busy("Opening report…");
             status->setText(reportTitle);
-            later(page=="opening" ? "watch" : "refresh",page=="opening" ? 1000 : 5000);
+            generated->setVisible(locating && progressKey!="submitted");
+            if (!locating) {
+                if (++missedChecks>=9) return manual("detailLink");
+                return later("watch",1000);
+            }
+            later("refresh",progressKey=="pending" && elapsed.elapsed()>15000 ? 5000 : 2000);
             return;
         }
         if (mode==Mode::SignIn || mode==Mode::SigningIn) {
@@ -808,25 +907,67 @@ class ReportWindow final : public QDialog {
         preview=QUrl::fromLocalFile(pdfPath);
         mode=Mode::Preview;
         resetActions();
-        if (FAILED(browser->Navigate(preview.toString(QUrl::FullyEncoded).toStdWString().c_str())))
+        // Give each preview its own native browser surface. Closing its HWND
+        // must not tear down the authenticated report automation controller.
+        ComPtr<ICoreWebView2Environment> env;
+        if (FAILED(browser->get_Environment(&env)) || !createController(env.Get(),true))
             showPreview(false);
+        QTimer::singleShot(20000,this,[this,id=reportRun] {
+            if (id==reportRun && mode==Mode::Preview && !pdfWindow->isVisible()) showPreview(false);
+        });
+    }
+    bool attachPdf(ICoreWebView2Controller *view) {
+        pdfController=view;
+        ComPtr<ICoreWebView2> pdf;
+        ComPtr<ICoreWebView2Settings> settings;
+        if (FAILED(view->put_IsVisible(FALSE)) || FAILED(view->get_CoreWebView2(&pdf)) ||
+            FAILED(pdf->get_Settings(&settings)) || FAILED(settings->put_AreDevToolsEnabled(FALSE)) ||
+            FAILED(settings->put_AreHostObjectsAllowed(FALSE)) || FAILED(settings->put_IsWebMessageEnabled(FALSE)) ||
+            FAILED(settings->put_IsBuiltInErrorPageEnabled(FALSE))) return false;
+        auto starting=Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [file=preview](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs *args)->HRESULT {
+                return requestUrl(args)==file ? S_OK : args->put_Cancel(TRUE);
+            });
+        auto popup=Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs *args)->HRESULT {
+                return args->put_Handled(TRUE);
+            });
+        auto done=Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [self=QPointer<ReportWindow>(this),file=preview](ICoreWebView2 *viewer,ICoreWebView2NavigationCompletedEventArgs *args)->HRESULT {
+                BOOL ok=FALSE;
+                LPWSTR raw=nullptr;
+                const bool local=SUCCEEDED(viewer->get_Source(&raw)) && QUrl(QString::fromWCharArray(raw))==file;
+                CoTaskMemFree(raw);
+                if (self && local && file==self->preview) {
+                    args->get_IsSuccess(&ok);
+                    QTimer::singleShot(0,self,[self,file,ok]{ if (file==self->preview) self->showPreview(ok); });
+                }
+                return S_OK;
+            });
+        EventRegistrationToken token{};
+        return SUCCEEDED(pdf->add_NavigationStarting(starting.Get(),&token)) &&
+            SUCCEEDED(pdf->add_NewWindowRequested(popup.Get(),&token)) &&
+            SUCCEEDED(pdf->add_NavigationCompleted(done.Get(),&token)) &&
+            SUCCEEDED(pdf->Navigate(preview.toString(QUrl::FullyEncoded).toStdWString().c_str()));
     }
     void showPreview(bool ok) {
-        if (ok) {
-            progress->hide();
-            host->show();
-            fit();
-            controller->put_IsVisible(TRUE);
-        } else hidePages();
+        if (mode!=Mode::Preview || pdfWindow->isVisible()) return;
+        hidePages();
+        catalog->show();
+        status->setText("Stations Casinos");
         QString caption=reportTitle;
         if (tracking["browsed"].toBool()) {
             caption+=" · "+tracking["time"].toString();
             if (!tracking["id"].toString().isEmpty()) caption+=" · ID "+tracking["id"].toString();
         }
-        status->setText(ok ? caption : "Preview unavailable. Save the PDF to open it.");
+        pdfStatus->setText(ok ? caption : "Preview unavailable. Save the PDF to open it.");
         save->show();
-        generated->show();
-        prepare->show();
+        pdfHost->setVisible(ok);
+        pdfWindow->show();
+        if (ok) {
+            fitPdf();
+            pdfController->put_IsVisible(TRUE);
+        }
     }
     void savePdf() {
         QString name=reportTitle;
@@ -835,14 +976,14 @@ class ReportWindow final : public QDialog {
             if (!tracking["id"].toString().isEmpty()) name+=" - "+tracking["id"].toString();
         }
         name.replace(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"),"_");
-        QFileDialog chooser(this,"Save report",QString(),"PDF (*.pdf)");
+        QFileDialog chooser(pdfWindow,"Save report",QString(),"PDF (*.pdf)");
         chooser.setAcceptMode(QFileDialog::AcceptSave);
         chooser.setDefaultSuffix("pdf");
         chooser.selectFile(name+".pdf");
         if (chooser.exec()!=QDialog::Accepted || chooser.selectedFiles().isEmpty()) return;
         const auto path=chooser.selectedFiles().first();
         if (!path.endsWith(".pdf",Qt::CaseInsensitive)) {
-            status->setText("Choose a filename ending in .pdf.");
+            pdfStatus->setText("Choose a filename ending in .pdf.");
             return;
         }
         QFile src(pdfPath);
@@ -852,7 +993,7 @@ class ReportWindow final : public QDialog {
             const auto part=src.read(65536);
             ok=!part.isEmpty() && dest.write(part)==part.size();
         }
-        status->setText(ok && dest.commit() ? "PDF saved" : "Couldn’t save the PDF. Choose another location.");
+        pdfStatus->setText(ok && dest.commit() ? "PDF saved" : "Couldn’t save the PDF. Choose another location.");
     }
     void fit() {
         if (!controller) return;
@@ -861,7 +1002,14 @@ class ReportWindow final : public QDialog {
         else if (!GetClientRect(reinterpret_cast<HWND>(host->winId()),&bounds)) return;
         controller->put_Bounds(bounds);
     }
+    void fitPdf() {
+        RECT bounds{};
+        if (pdfController && GetClientRect(reinterpret_cast<HWND>(pdfHost->winId()),&bounds))
+            pdfController->put_Bounds(bounds);
+    }
     bool eventFilter(QObject *obj,QEvent *event) override {
+        if (obj == pdfHost && (event->type()==QEvent::Resize || event->type()==QEvent::DevicePixelRatioChange))
+            fitPdf();
         if (obj == host && (event->type()==QEvent::Resize || event->type()==QEvent::DevicePixelRatioChange))
             fit();
         return QDialog::eventFilter(obj,event);
@@ -884,23 +1032,25 @@ class ReportWindow final : public QDialog {
         if (FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr,folder.c_str(),nullptr,ready.Get())))
             unavailable();
     }
-    bool createController(ICoreWebView2Environment *env) {
+    bool createController(ICoreWebView2Environment *env,bool pdf=false) {
         ComPtr<ICoreWebView2Environment10> current;
         ComPtr<ICoreWebView2ControllerOptions> options;
         if (FAILED(env->QueryInterface(IID_PPV_ARGS(&current))) ||
             FAILED(current->CreateCoreWebView2ControllerOptions(&options)) ||
             FAILED(options->put_IsInPrivateModeEnabled(TRUE))) return false;
         auto ready = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [self=QPointer<ReportWindow>(this)](HRESULT hr,ICoreWebView2Controller *view) -> HRESULT {
-                if (!self) {
+            [self=QPointer<ReportWindow>(this),pdf,id=reportRun](HRESULT hr,ICoreWebView2Controller *view) -> HRESULT {
+                if (!self || (pdf && (self->mode!=Mode::Preview || self->reportRun!=id || self->pdfWindow->isVisible()))) {
                     if (view) view->Close();
                     return S_OK;
                 }
-                if (FAILED(hr) || !view || !self->attach(view)) self->unavailable();
+                if (pdf) {
+                    if (FAILED(hr) || !view || !self->attachPdf(view)) self->showPreview(false);
+                } else if (FAILED(hr) || !view || !self->attach(view)) self->unavailable();
                 return S_OK;
             });
         return SUCCEEDED(current->CreateCoreWebView2ControllerWithOptions(
-            reinterpret_cast<HWND>(host->winId()),options.Get(),ready.Get()));
+            reinterpret_cast<HWND>((pdf ? pdfHost : host)->winId()),options.Get(),ready.Get()));
     }
     void outsideSite() {
         resetActions();
@@ -969,12 +1119,6 @@ class ReportWindow final : public QDialog {
             .arg(certificateProblem(reason)).arg(int(reason)));
         retry->show();
     }
-    void offerContinue() {
-        pinMatched=true;
-        retry->hide();
-        status->setText("Self-signed certificate matches the Stations fingerprint. Continue for this window?");
-        proceed->show();
-    }
     void clearSessionDecisions() {
         const QPointer<ReportWindow> self(this);
         auto cleared=Callback<ICoreWebView2ClearServerCertificateErrorActionsCompletedHandler>(
@@ -1005,7 +1149,7 @@ class ReportWindow final : public QDialog {
         EventRegistrationToken token{};
         // Cancellation can surface as a generic network failure. Handle the
         // certificate here regardless of NavigationCompleted event order.
-        // Continue starts a fresh GET and checks the leaf again.
+        // Only the exact, in-date Stations leaf qualifies for a session exception.
         auto certificate = Callback<ICoreWebView2ServerCertificateErrorDetectedEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2ServerCertificateErrorDetectedEventArgs *args) -> HRESULT {
                 COREWEBVIEW2_WEB_ERROR_STATUS reason = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -1015,21 +1159,14 @@ class ReportWindow final : public QDialog {
                 const QUrl url(QString::fromWCharArray(raw),QUrl::StrictMode);
                 CoTaskMemFree(raw);
                 const bool match = allowed(url) && verifiedException(args,url,reason);
-                if (!match || !self->confirmed) {
+                if (!match || self->certificateBlocked) {
                     const HRESULT denied = args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
                     if (allowed(url) && url.matches(self->navigation,QUrl::RemoveFragment)) {
                         self->certificateError(reason);
-                        if (match && SUCCEEDED(denied)) self->offerContinue();
                     }
                     return denied;
                 }
-                const HRESULT accepted = args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
-                if (SUCCEEDED(accepted) && self->certificateBlocked) {
-                    self->blocked = self->certificateBlocked = false;
-                    self->retry->hide();
-                    self->status->setText("Opening AirWave…");
-                }
-                return accepted;
+                return args->put_Action(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
             });
         auto downloading=Callback<ICoreWebView2DownloadStartingEventHandler>(
             [self](ICoreWebView2*,ICoreWebView2DownloadStartingEventArgs *args)->HRESULT {
@@ -1070,8 +1207,7 @@ class ReportWindow final : public QDialog {
 #endif
 #endif
                 if (self && self->mode==Mode::Preview) {
-                    if (self->preview.isEmpty() || url!=self->preview) args->put_Cancel(TRUE);
-                    return S_OK;
+                    return args->put_Cancel(TRUE);
                 }
                 if (!self || self->certificateBlocked || !allow) {
                     args->put_Cancel(TRUE);
@@ -1081,7 +1217,11 @@ class ReportWindow final : public QDialog {
                 self->blocked = false;
                 self->navigation = url;
                 self->resetActions();
-                if (self->mode==Mode::Catalog) return S_OK;
+                if (self->mode==Mode::Catalog || self->mode==Mode::Delete) return S_OK;
+                if (self->mode==Mode::Track && !self->exporting && !self->tracking.contains("completed")
+                    && url.path()=="/reports_list") {
+                    return S_OK;
+                }
                 if (self->mode==Mode::Fill) self->mode=Mode::Idle;
                 self->draft={};
                 self->retry->hide();
@@ -1105,14 +1245,12 @@ class ReportWindow final : public QDialog {
                 if (!self || self->blocked || self->download) return S_OK;
                 BOOL ok = FALSE;
                 args->get_IsSuccess(&ok);
-                if (self->mode==Mode::Preview) {
-                    LPWSTR raw=nullptr;
-                    const bool local=SUCCEEDED(self->browser->get_Source(&raw)) &&
-                        QUrl(QString::fromWCharArray(raw))==self->preview;
-                    CoTaskMemFree(raw);
-                    if (local) self->showPreview(ok);
+                if (self->mode==Mode::Delete) {
+                    if (!ok) self->deleteQueue={};
+                    QTimer::singleShot(0,self,[self]{ if (self) self->verifyRemoval(); });
                     return S_OK;
                 }
+                if (self->mode==Mode::Preview) return S_OK;
                 // WebView2 can mark an HTTP denial as an unsuccessful navigation.
                 if (self->mode==Mode::SigningIn) {
                     ComPtr<ICoreWebView2NavigationCompletedEventArgs2> response;
@@ -1146,7 +1284,27 @@ class ReportWindow final : public QDialog {
                 }
                 return S_OK;
             });
-        if (FAILED(browser->add_DownloadStarting(downloading.Get(),&token)) ||
+        // Native review already lists every ID. Only accept a single,
+        // recognized Generated-list confirmation during that exact click.
+        auto prompt=Callback<ICoreWebView2ScriptDialogOpeningEventHandler>(
+            [self](ICoreWebView2*,ICoreWebView2ScriptDialogOpeningEventArgs *args)->HRESULT {
+                if (!self || self->mode!=Mode::Delete || !self->confirmPrompt) return S_OK;
+                self->confirmPrompt=false;
+                const auto url=requestUrl(args);
+                COREWEBVIEW2_SCRIPT_DIALOG_KIND kind{};
+                LPWSTR raw=nullptr;
+                if (url!=self->navigation || url.path()!="/reports_list" ||
+                    FAILED(args->get_Kind(&kind)) || kind!=COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM ||
+                    FAILED(args->get_Message(&raw))) return S_OK;
+                const auto message=QString::fromWCharArray(raw).simplified();
+                CoTaskMemFree(raw);
+                static const QRegularExpression expected(
+                    R"(^(?:are you sure you (?:want|wish) to )?delete (?:the |these |this )?(?:selected )?(?:generated )?reports?\s*\??$)",
+                    QRegularExpression::CaseInsensitiveOption);
+                return expected.match(message).hasMatch() ? args->Accept() : S_OK;
+            });
+        if (FAILED(browser->add_ScriptDialogOpening(prompt.Get(),&token)) ||
+            FAILED(browser->add_DownloadStarting(downloading.Get(),&token)) ||
             FAILED(browser->add_ServerCertificateErrorDetected(certificate.Get(),&token)) ||
             FAILED(browser->add_NavigationStarting(starting.Get(),&token)) ||
             FAILED(browser->add_NewWindowRequested(popup.Get(),&token)) ||
@@ -1212,7 +1370,7 @@ class ReportWindow final : public QDialog {
             if (matchesStations(stations,failure,pin,during) != (failure==invalid || failure==mismatch))
                 return false;
             if (!certificateBlocked || !retry->isVisible() || prepare->isVisible() ||
-                proceed->isVisible() || save->isVisible() || certificateProblem(failure).isEmpty() ||
+                save->isVisible() || certificateProblem(failure).isEmpty() ||
                 !status->text().contains(QString("code %1 ").arg(int(failure)))) return false;
         }
         certificateBlocked = blocked = false;
@@ -1257,18 +1415,8 @@ public:
         // Always start again at the sign-in page. Never replay a report submission.
         connect(retry,&QPushButton::clicked,this,[this] {
             if (!browser) return;
-            confirmed=false;
             retry->hide();
             clearSessionDecisions();
-        });
-        proceed = button("Continue");
-        proceed->setObjectName("airWaveContinue");
-        proceed->setToolTip("Stations certificate SHA-256\n" +
-            QString::fromLatin1(QByteArray::fromHex(stationsFingerprint).toHex(':').toUpper()));
-        connect(proceed,&QPushButton::clicked,this,[this] {
-            if (!browser || !certificateBlocked || !pinMatched) return;
-            confirmed=true;
-            openHome();
         });
         recheck=button("Check again");
         recheck->setObjectName("airWaveRecheck");
@@ -1286,15 +1434,50 @@ public:
             newReport=true;
             openHome();
         });
-        save=button("Save PDF");
+        pdfWindow=new QDialog(this);
+        pdfWindow->setObjectName("airWavePdfWindow");
+        pdfWindow->setWindowTitle("AirWave Report | PDF");
+        pdfWindow->setWindowFlag(Qt::WindowMaximizeButtonHint);
+        pdfWindow->setWindowModality(Qt::WindowModal);
+        pdfWindow->resize(size());
+        auto *pdfLayout=new QVBoxLayout(pdfWindow);
+        auto *pdfBar=new QHBoxLayout;
+        pdfLayout->addLayout(pdfBar);
+        pdfStatus=new QLabel;
+        pdfStatus->setObjectName("pdfStatus");
+        pdfStatus->setTextFormat(Qt::PlainText);
+        pdfStatus->setWordWrap(true);
+        pdfBar->addWidget(pdfStatus,1);
+        save=new QPushButton("Save PDF");
+        save->setAutoDefault(false);
+        pdfBar->addWidget(save);
         save->setObjectName("airWaveSave");
         connect(save,&QPushButton::clicked,this,[this] { savePdf(); });
+        auto *closePdf=new QPushButton("Close PDF");
+        closePdf->setObjectName("closePdf");
+        closePdf->setAutoDefault(false);
+        pdfBar->addWidget(closePdf);
+        connect(closePdf,&QPushButton::clicked,pdfWindow,&QDialog::reject);
+        connect(pdfWindow,&QDialog::finished,this,[this] {
+            if (mode!=Mode::Preview || !isVisible()) return;
+            if (pdfController) pdfController->Close();
+            pdfController.Reset();
+            pdfHost->hide();
+            preview.clear();
+            browseReports();
+        });
         resetActions();
         connect(button("Close"),&QPushButton::clicked,this,&QDialog::reject);
         catalog=new ReportCatalog(this);
         catalog->hide();
         root->addWidget(catalog,1);
         connect(catalog->refresh,&QPushButton::clicked,this,[this]{browseReports();});
+        connect(catalog->remove,&QPushButton::clicked,this,[this]{
+            if (mode!=Mode::Idle || !catalog->isVisible()) return;
+            const auto items=catalog->checked();
+            if (!items.isEmpty() && catalog->confirmRemoval(items) && mode==Mode::Idle &&
+                catalog->isVisible() && catalog->checked()==items) browseReports(items);
+        });
         connect(catalog->open,&QPushButton::clicked,this,[this]{
             if (mode!=Mode::Idle || !catalog->isVisible()) return;
             draft=catalog->selected();
@@ -1339,8 +1522,13 @@ public:
             }
             signIn();
         });
+        pdfHost=new QWidget(pdfWindow);
+        pdfHost->setObjectName("reportPreview");
+        pdfHost->setAttribute(Qt::WA_NativeWindow);
+        pdfHost->installEventFilter(this);
+        pdfLayout->addWidget(pdfHost,1);
+        pdfHost->hide();
         host = new QWidget(this);
-        host->setObjectName("reportPreview");
         host->setAttribute(Qt::WA_NativeWindow);
         host->installEventFilter(this);
         root->addWidget(host,1);
@@ -1365,12 +1553,14 @@ public:
         });
     }
     ~ReportWindow() override {
-        if (browser && confirmed) {
+        if (browser) {
             auto done=Callback<ICoreWebView2ClearServerCertificateErrorActionsCompletedHandler>(
                 [](HRESULT) -> HRESULT { return S_OK; });
             browser->ClearServerCertificateErrorActions(done.Get());
         }
         if (download) download->Cancel();
+        if (pdfController) pdfController->Close();
+        pdfController.Reset();
         if (controller) controller->Close();
         browser.Reset();
         controller.Reset();
@@ -1379,7 +1569,28 @@ public:
 };
 }
 
-void openStations(QWidget *parent) {
+void chooseController(QWidget *parent) {
+    QDialog picker(parent);
+    picker.setObjectName("airWavePicker");
+    picker.setWindowTitle("AirWave Reports");
+    auto *layout=new QVBoxLayout(&picker);
+    layout->setContentsMargins(24,20,24,24);
+    layout->setSpacing(12);
+    auto *heading=new QLabel("Choose an AirWave controller");
+    heading->setObjectName("panelTitle");
+    heading->setAlignment(Qt::AlignCenter);
+    layout->addWidget(heading);
+    auto *stations=new QPushButton("Stations Casinos");
+    stations->setObjectName("reportsStations");
+    stations->setMinimumSize(300,42);
+    layout->addWidget(stations);
+    auto *wynn=new QPushButton("Wynn && Encore  ·  Unavailable");
+    wynn->setObjectName("reportsWynn");
+    wynn->setMinimumHeight(42);
+    wynn->setEnabled(false);
+    layout->addWidget(wynn);
+    QObject::connect(stations,&QPushButton::clicked,&picker,&QDialog::accept);
+    if (picker.exec()!=QDialog::Accepted) return;
     ReportWindow dialog(parent);
     dialog.exec();
 }

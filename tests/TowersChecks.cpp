@@ -62,18 +62,36 @@ int main(int argc,char **argv) {
         const bool recover=app.arguments().contains("--recover-report");
         bool rechecked=false;
         const bool catalogTest=app.arguments().contains("--catalog-report");
+        const bool missing=app.arguments().contains("--missing-report");
+        const bool leavePending=app.arguments().contains("--leave-pending");
+        const bool removeTest=app.arguments().contains("--delete-reports");
+        const bool deniedTest=app.arguments().contains("--deny-deletion");
+        int reviews=0;
+        bool leftPending=false,picked=false;
         bool browsed=false,refreshed=false;
-        sites.at(Stations)->click();
+        int pdfCloses=0;
+        sites.at(WynnEncore)->click();
         CHECK(reports && reports->isVisible());
         bool retried=false, prepared=false, filled=false, loaded=false;
         int attempts=0;
         bool denied=false;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&window,[&] {
+            if (auto *choice=window.findChild<QDialog*>("airWavePicker"); choice && choice->isVisible()) {
+                auto *stations=choice->findChild<QPushButton*>("reportsStations");
+                auto *wynn=choice->findChild<QPushButton*>("reportsWynn");
+                if (!stations || !stations->isEnabled() || !wynn || wynn->isEnabled()) choice->reject();
+                else stations->click();
+                return;
+            }
             auto *dialog=window.findChild<QDialog*>("stationsReports");
             if (!dialog) return;
             auto *save=dialog->findChild<QPushButton*>("airWaveSave");
             auto *preview=dialog->findChild<QWidget*>("reportPreview");
+            auto *pdf=dialog->findChild<QDialog*>("airWavePdfWindow");
+            auto *caption=dialog->findChild<QLabel*>("pdfStatus");
+            if (!pdf || !caption || preview->window()!=pdf || save->window()!=pdf ||
+                dialog->findChild<QPushButton*>("airWaveContinue")) { dialog->reject(); return; }
             if (preview->isVisible() && !save->isVisible()) { dialog->reject(); return; }
             auto *retry=dialog->findChild<QPushButton*>("airWaveRetry");
             if (!retried && retry && retry->isVisible() && save && !save->isVisible()) {
@@ -113,9 +131,80 @@ int main(int argc,char **argv) {
             }
             auto *table=dialog->findChild<QTableWidget*>("generatedTable");
             auto *refresh=dialog->findChild<QPushButton*>("refreshReports");
-            if (catalogTest && browsed && table->isVisible() && refresh->isEnabled()) {
-                loaded=table->rowCount()==4 && table->isRowHidden(1) && !table->isRowHidden(3) &&
+            if (removeTest && table->isVisible() && refresh->isEnabled()) {
+                auto *remove=dialog->findChild<QPushButton*>("deleteReports");
+                if (reviews==2) {
+                    loaded=deniedTest ? status->text().startsWith("Deletion unverified") && table->rowCount()==5 :
+                        status->text().endsWith("· 3") && table->rowCount()==2 && table->item(0,6)->text()=="401" &&
+                        table->item(1,6)->text()=="405";
+                    if (!loaded) qWarning()<<status->text()<<table->rowCount();
+                    dialog->reject();
+                    return;
+                }
+                if (table->rowCount()!=5 || table->item(0,0)->data(Qt::CheckStateRole).isValid()) {
+                    dialog->reject(); return;
+                }
+                if (!reviews) {
+                    auto *query=dialog->findChild<QLineEdit*>("searchReports");
+                    table->item(1,0)->setCheckState(Qt::Checked);
+                    query->setText("teammate");
+                    if (remove->isEnabled()) { dialog->reject(); return; }
+                    query->clear();
+                }
+                for (int row=1;row<=3;++row) table->item(row,0)->setCheckState(Qt::Checked);
+                if (!remove->isEnabled() || !remove->text().contains("(3)")) { dialog->reject(); return; }
+                QTimer::singleShot(50,dialog,[&,dialog]{
+                    if (auto *review=dialog->findChild<QDialog*>("reviewReportRemoval")) {
+                        if (++reviews==1 || review->findChild<QListWidget*>()->count()!=3) review->reject();
+                        else review->findChild<QPushButton*>("confirmDeleteReports")->click();
+                    }
+                });
+                filled=true;
+                remove->click();
+                return;
+            }
+            if ((missing || leavePending) && filled) {
+                auto *browse=dialog->findChild<QPushButton*>("browseReports");
+                if (leavePending && !leftPending && browse->isVisible()) {
+                    for (auto *label:dialog->findChildren<QLabel*>())
+                        if (label->isVisible() && label->text().startsWith("AirWave pending")) leftPending=true;
+                    if (leftPending) browse->click();
+                    return;
+                }
+                if (!picked && table->isVisible() && refresh->isEnabled()) {
+                    auto *open=dialog->findChild<QPushButton*>("openGeneratedPdf");
+                    if (open->isEnabled() || dialog->findChild<QLineEdit*>("searchReports")->text()!="Group A" ||
+                        table->rowCount()!=4 || table->item(3,6)->text()!="404") {
+                        qWarning()<<"Unexpected fallback list"<<table->rowCount()<<status->text();
+                        dialog->reject();
+                        return;
+                    }
+                    table->selectRow(3);
+                    picked=true;
+                    open->click();
+                }
+                if (save->isVisible() && preview->isVisible()) {
+                    if (!picked || leftPending!=leavePending || !caption->text().endsWith("ID 404")) {
+                        dialog->reject();
+                        return;
+                    }
+                    ++pdfCloses;
+                    pdf->close();
+                } else if (pdfCloses && table->isVisible() && refresh->isEnabled()) {
+                    loaded=dialog->isVisible() && prepare->isVisible() && !signin->isVisible();
+                    dialog->reject();
+                }
+                return;
+            }
+            if (catalogTest && browsed && prepare->isVisible() && !pdf->isVisible() && table->isVisible() && refresh->isEnabled()) {
+                const bool returned=table->rowCount()==4 && table->isRowHidden(1) && !table->isRowHidden(3) &&
                     !dialog->findChild<QPushButton*>("openGeneratedPdf")->isEnabled() && !save->isVisible();
+                if (returned && pdfCloses==1) {
+                    table->selectRow(3);
+                    dialog->findChild<QPushButton*>("openGeneratedPdf")->click();
+                    return;
+                }
+                loaded=returned && pdfCloses==2;
                 dialog->reject();
                 return;
             }
@@ -170,15 +259,16 @@ int main(int argc,char **argv) {
                 return;
             }
             if (catalogTest && save->isVisible() && preview->isVisible()) {
-                if (!status->text().startsWith("Group A · ") || !status->text().endsWith("ID 404")) {
+                if (!caption->text().startsWith("Group A · ") || !caption->text().endsWith("ID 404")) {
                     dialog->reject();
                     return;
                 }
-                dialog->findChild<QPushButton*>("browseReports")->click();
+                if (++pdfCloses==1) pdf->findChild<QPushButton*>("closePdf")->click();
+                else pdf->close();
                 return;
             }
-            if (!catalogTest && status && status->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
-                save->isVisible() && preview->isVisible() && prepare->isVisible()) {
+            if (!catalogTest && caption->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
+                save->isVisible() && preview->isVisible() && pdf->isVisible() && !prepare->isVisible()) {
                 loaded=true;
                 dialog->reject();
             }
@@ -192,9 +282,13 @@ int main(int argc,char **argv) {
             }
         });
         reports->click();
-        CHECK(retried && denied && attempts==2 && prepared && filled && loaded && rechecked==recover &&
+        CHECK(tabs->currentIndex()==WynnEncore && retried && denied && attempts==2 && prepared && filled && loaded && rechecked==recover &&
               !window.findChild<QDialog*>("stationsReports"));
-        if (catalogTest) puts("PASS selected exact duplicate title and timestamp across pages after refresh with zero submissions.");
+        if (removeTest) puts(deniedTest ? "PASS deletion denial stopped without retry." :
+            "PASS cancel, hidden checks cleared, cross-page removal and preserved duplicate and pending runs.");
+        else if (missing) puts("PASS unknown landing and missing match returned to filtered list, one submission.");
+        else if (leavePending) puts("PASS left pending lookup and opened selected PDF, one submission.");
+        else if (catalogTest) puts("PASS selected duplicate run, closed PDF by button and X, reopened in one session with zero submissions.");
         else if (recover) puts("PASS invalid export rejected, Check again retrieved PDF with one report submission.");
         else if (app.arguments().contains("--existing-report"))
             puts("PASS existing report to PDF with zero submissions.");
@@ -205,7 +299,7 @@ int main(int argc,char **argv) {
             "PASS combined SSIDs, collapsed tree, delayed double-click, browser drag, matching PDF.");
         return 0;
     }
-    CHECK(reports && !reports->isVisible());
+    CHECK(reports && reports->isVisible() && !reports->isCheckable());
     CHECK(AirWave::allowed(QUrl("https://airwave.coxhn.net/reports?id=1")));
     for (const auto *url : {"http://airwave.coxhn.net/", "https://airwave.coxhn.net:8443/",
             "https://airwave.coxhn.net.example.org/","https://user@airwave.coxhn.net/",
@@ -222,11 +316,9 @@ int main(int argc,char **argv) {
             CHECK(tabs->currentIndex()==i && sites.at(i)->isChecked());
             CHECK(checkWorkspace(window,siteDisplayName(i)));
 #ifdef ACS_AIRWAVE
-            CHECK(reports->isVisible()==(i==Stations));
-            if (i==Stations) {
-                CHECK(reports->fontMetrics().horizontalAdvance(reports->text())<reports->width());
-                CHECK(reports->geometry().right()<window.findChild<QLabel*>("workspaceTitle")->geometry().left());
-            }
+            CHECK(reports->isVisible() && reports->parentWidget()==sites.at(WynnTowers)->parentWidget());
+            CHECK(reports->fontMetrics().horizontalAdvance(reports->text())<reports->width());
+            CHECK(reports->geometry().top()>sites.at(WynnTowers)->geometry().bottom());
 #endif
         }
         mode->setCurrentIndex(1);

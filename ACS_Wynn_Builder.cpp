@@ -3970,23 +3970,17 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     importOrder->setIcon(QIcon(":/import.svg"));
     importOrder->setToolTip("Paste a screenshot with Ctrl+V or open an order");
 #ifdef ACS_AIRWAVE
-    auto *reports = new QPushButton("AirWave Reports",toolbar);
+    auto *reports = new QPushButton("AirWave Reports",sites);
     reports->setObjectName("airWaveReports");
-    workspace->setHeaderAction(reports,Qt::AlignLeft);
-    auto stationsActive = [this] {
-        return modeTabs->currentIndex() == 0 && ui->siteTabs->currentIndex() == Stations;
-    };
-    auto syncReports = [reports,stationsActive] { reports->setVisible(stationsActive()); };
-    connect(modeTabs,&QTabBar::currentChanged,this,syncReports);
-    connect(ui->siteTabs,&QTabWidget::currentChanged,this,syncReports);
-    syncReports();
-    connect(reports,&QPushButton::clicked,this,[this,stationsActive] {
-        if (!stationsActive()) return;
+    // This is an action, not a fourth deployment target.
+    links->addWidget(reports);
+    connect(reports,&QPushButton::clicked,this,[this] {
+        if (modeTabs->currentIndex()!=0) return;
         if (controllerTrustThread || pendingPersistentDeploy || ui->btn_deploy->text()=="Deploying...") {
             statusBar()->showMessage("Wait for the active deployment to finish.",5000);
             return;
         }
-        AirWave::openStations(this);
+        AirWave::chooseController(this);
     });
 #endif
 #ifdef ACS_ROOM_TESTING
@@ -4643,7 +4637,11 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     workspaceSplitter->setSizes({604, 426});
 
     const QList<QWidget*> tabOrder{modeTabs, siteButtons->button(WynnEncore),siteButtons->button(Stations),
-        siteButtons->button(WynnTowers),btnUpdateApp,
+        siteButtons->button(WynnTowers),
+#ifdef ACS_AIRWAVE
+        reports,
+#endif
+        btnUpdateApp,
         ui->entry_ip, ui->entry_user, ui->entry_ssh_pass, ciscoControllerIpField,
         ciscoControllerUserField, ciscoControllerPassField, ui->btn_test_ssh, btnCheckWlanIds,
         ui->entry_essid, ui->entry_vlan, ui->combo_auth, ui->entry_psk, ui->entry_path,

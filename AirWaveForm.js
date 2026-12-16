@@ -144,7 +144,7 @@
     }
     // Browse only the Generated page in this signed-in session. Keep navigation
     // bound to AirWave's own pager and the exact title links, never guessed IDs.
-    if (command==="catalog" || command==="nextPage") {
+    if (command==="catalog" || command==="nextPage" || command==="deleteRuns") {
         if (!onList && !offline) return stop("list");
         const info=normalize(words);
         const range=info.match(/([\d,]+)\s*[-–]\s*([\d,]+)\s+of\s+([\d,]+)\s+Reports\b/i);
@@ -154,7 +154,8 @@
         const table=reportTable(["generation time","title"]);
         if (!table) return /\b0 Reports\b|No (?:generated )?reports (?:found|available)/i.test(info)
             ? state("catalog",{rows:[],total:0}) : stop("columns");
-        const entries=[];
+        const entries=[], boxes=[];
+        const operator=info.match(/\bLog\s*out\s+(\S+)/i)?.[1];
         for (const row of table.rows) {
             const read=key=>text(table.cell(row,key));
             const title=read("title"), time=read("generation time");
@@ -168,9 +169,52 @@
             const usable=url && !pending && completed && url.origin===location.origin &&
                 !url.username && !url.password && url.pathname!==location.pathname;
             const from=read("report start"), to=read("report end");
-            entries.push({title,time,id:reportId(row),subject:read("subject"),owner:read("user"),type:read("type"),
+            const box=single(all('input[type=checkbox]',row)), id=reportId(row);
+            const deletable=!!(usable && operator && read("user") && id && box &&
+                shown(box) && !box.matches(":disabled") && box.getAttribute("aria-disabled")!=="true");
+            boxes.push(box);
+            entries.push({title,time,id,deletable,operator,subject:read("subject"),owner:read("user"),type:read("type"),
                 from,to,start:dates(from)[0]?.wall,end:dates(to)[0]?.wall,completed,pending,
                 href:usable ? url.href : ""});
+        }
+        if (command==="deleteRuns") {
+            // Only click AirWave's own Generated-list control. Never infer
+            // a deletion URL or use a row's display name as an identifier.
+            const wanted=request.runs;
+            if (!onList || offline || !generated || definitionsPage || form || !Array.isArray(wanted) ||
+                !wanted.length || !operator || !/Generated reports\s*:/i.test(words)) return stop("selection");
+            const selected=new Set();
+            for (const run of wanted) {
+                const live=single(entries.filter(e=>e.id===run.id));
+                if (!live?.deletable || !run.deletable ||
+                    ["title","owner","operator","time","from","to","subject","type","href"].some(k=>live[k]!==run[k]))
+                    return stop("selection");
+                selected.add(boxes[entries.indexOf(live)]);
+            }
+            const checked=()=>all("input[type=checkbox]:checked");
+            if (selected.size!==wanted.length || checked().length) return stop("selection");
+            for (const box of selected) {
+                if (!box.isConnected || box.checked || box.indeterminate) return stop("selection");
+                box.click();
+            }
+            const actual=checked();
+            if (actual.length!==selected.size || actual.some(box=>!selected.has(box) || box.indeterminate ||
+                box.matches(":disabled") || !shown(box) || reportId(box.closest("tr"))!==entries[boxes.indexOf(box)].id))
+                return stop("selection");
+            const action=single(all('button,input[type=submit],input[type=button],a,[role=button]').filter(el=>
+                shown(el) && !el.matches(":disabled") && el.getAttribute("aria-disabled")!=="true" &&
+                /^delete(?: selected)?(?: (?:generated )?reports?)?$/i.test(name(el)) && !table.rows.includes(el.closest("tr"))));
+            if (!action || action.dataset.acsDeleted) return stop("deleteControl");
+            const target=action.getAttribute("formaction") || action.form?.getAttribute("action") || action.getAttribute("href");
+            if (target && !target.startsWith("javascript:")) {
+                const dest=new URL(target,location.href);
+                if (dest.origin!==location.origin || dest.pathname!=="/reports_list" || dest.username || dest.password)
+                    return stop("deleteControl");
+            }
+            if (action.form && actual.some(box=>box.form!==action.form)) return stop("deleteControl");
+            action.dataset.acsDeleted="1";
+            action.click();
+            return state("deleteSent");
         }
         if (!entries.length && (total || !/\b0 Reports\b|No (?:generated )?reports/i.test(info))) return state("loading");
         const more=pages ? current<Number(pages[2]) : range && Number(range[2].replace(/,/g,""))<total;
@@ -259,25 +303,21 @@
                     return state("opening");
                 }
                 progress="link";
-            } else if (pending.length) progress="pending";
+            } else if (pending.some(r=>!pendingId || r.id===pendingId)) progress="pending";
             else if (rows.length) progress="time";
-            else if (request.existing) progress="missing";
+            else progress="missing";
             if (pendingId && !request.pendingId) {
                 return state("waiting",{progress,pendingId});
             }
         }
-        if ((generated || onList || definitionsPage) && command === "refresh") {
-            const list = button("Generated") || button("Generated Reports");
-            if (offline) { if (list) list.click(); }
-            else {
-                if (location.pathname !== "/reports_list" && (!list?.href ||
-                    new URL(list.href).origin !== location.origin ||
-                    new URL(list.href).pathname !== "/reports_list")) return stop("list");
-                // A fresh GET avoids a cached Pending page without replaying Add and Run.
-                location.replace(location.origin + "/reports_list?_=" + Date.now());
-            }
-        }
         if (form && command === "refresh") return stop("unsure");
+        if (command==="refresh" && !request.completed) {
+            // The gateway can land on a page with no Reports menu. Do not
+            // keep inspecting that page or reload a submitted form.
+            if (!offline) return state("reloadList");
+            const list = button("Generated") || button("Generated Reports");
+            if (list) list.click();
+        }
         return state("waiting",{progress});
     }
     if ((command === "fill" || command === "submit") && !form) return stop("changed");
@@ -618,5 +658,5 @@
         return stop("changed");
     action.dataset.acsSubmitted = "true";
     action.click();
-    return state("waiting");
+    return state("waiting",{progress:"submitted"});
 }
