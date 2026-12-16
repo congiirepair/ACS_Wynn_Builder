@@ -502,8 +502,6 @@ private:
     QComboBox* towersRole = nullptr;
     QComboBox* stationsRole = nullptr;
     QComboBox* stationsAuth = nullptr;
-    QPushButton* stationsConnect = nullptr;
-    bool stationsConnecting = false;
     bool controllerDeploying = false;
     void updateStationsConnectionUi();
     QString selectedArubaRole() const;

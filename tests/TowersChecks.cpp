@@ -720,10 +720,10 @@ int main(int argc,char **argv) {
     CHECK(role->currentText()=="50Mbps-Per-User" && action->currentIndex()==NewWlan);
     tabs->setCurrentIndex(Stations); snap("stations");
     auto *sshMethod = window.findChild<QComboBox*>("stationsSshMethod");
-    auto *connectStations = window.findChild<QPushButton*>("stationsConnect");
+    auto *ciscoConnect = window.findChild<QPushButton*>("btn_test_ssh");
     CHECK(sshMethod && sshMethod->isVisible() && sshMethod->currentText() == "Password");
-    CHECK(connectStations && connectStations->isVisible() && connectStations->text() == "Connect");
-    CHECK(window.findChild<QPushButton*>("btn_test_ssh")->isEnabled());
+    CHECK(!window.findChild<QPushButton*>("stationsConnect"));
+    CHECK(ciscoConnect && !ciscoConnect->isVisible());
     auto *sshPassword = window.findChild<QLineEdit*>("entry_ssh_pass");
     const auto stationsIp = window.findChild<QLineEdit*>("entry_ip")->text();
     CHECK(!window.stationsInteractiveLogin(stationsIp));
@@ -838,13 +838,12 @@ int main(int argc,char **argv) {
         CHECK(manager);
         manager->connectionStateChanged(true, false, stationsIp, "fixture");
         app.processEvents();
-        CHECK(connectStations->text() == "Disconnect" && !sshMethod->isEnabled());
+        CHECK(!ciscoConnect->isVisible() && !sshMethod->isEnabled());
         CHECK(window.hasActiveControllerSession(false, stationsIp, "fixture"));
         CHECK(!window.hasActiveControllerSession(false, stationsIp, "someone-else"));
-        connectStations->click();
-        QMetaObject::invokeMethod(manager, [] {}, Qt::BlockingQueuedConnection);
+        manager->connectionStateChanged(false, false, {}, {});
         app.processEvents();
-        CHECK(connectStations->text() == "Connect" && sshMethod->isEnabled());
+        CHECK(!ciscoConnect->isVisible() && sshMethod->isEnabled());
         CHECK(out->toPlainText() == reviewed);
     }
     stationRole->setCurrentIndex(1);
@@ -861,12 +860,13 @@ int main(int argc,char **argv) {
     CHECK(stationRole->currentText()=="50Mbps-Per-User");
     ssid->setText("Guest"); security->setCurrentText("Open");
     tabs->setCurrentIndex(WynnEncore); snap("wynn");
-    CHECK(!sshMethod->isVisible() && !connectStations->isVisible());
+    CHECK(!sshMethod->isVisible() && !ciscoConnect->isVisible());
     CHECK(!stationRole->isVisible() && wynnRole->isVisible() && !wynnRole->isReadOnly());
     CHECK(generate().contains("forward-mode tunnel") && !out->toPlainText().contains("ACS_Example"));
     tabs->setCurrentIndex(WynnTowers);
     action->setCurrentIndex(GroupOnly);
     mode->setCurrentIndex(1); snap("cisco",860,560);
+    CHECK(ciscoConnect->isVisible() && ciscoConnect->text() == "Connect" && ciscoConnect->isEnabled());
     CHECK(!action->isVisible() && !group->isVisible() && !deploy->isEnabled() && imports->isVisible());
     auto *ciscoKey=window.findChild<QLineEdit*>("ciscoPassword");
     CHECK(checkVisibility(ciscoKey,true));
