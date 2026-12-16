@@ -58,6 +58,7 @@ int main(int argc,char **argv) {
     auto *reports=window.findChild<QPushButton*>("airWaveReports");
 #ifdef ACS_AIRWAVE
     if (smoke) {
+        const bool singleReport=app.arguments().contains("--single-report");
         sites.at(Stations)->click();
         CHECK(reports && reports->isVisible());
         bool retried=false, prepared=false, filled=false, loaded=false;
@@ -115,18 +116,19 @@ int main(int argc,char **argv) {
                     picker->reject();
                     return;
                 }
-                list->item(2)->setCheckState(Qt::Checked);
+                if (!singleReport) list->item(2)->setCheckState(Qt::Checked);
                 filled=true;
                 fill->click();
                 return;
             }
-            if (status && status->text()=="Group A, Second & third" && save->isVisible() && preview->isVisible() && prepare->isVisible()) {
+            if (status && status->text()==(singleReport ? "Group A" : "Group A, Second & third") &&
+                save->isVisible() && preview->isVisible() && prepare->isVisible()) {
                 loaded=true;
                 dialog->reject();
             }
         });
         poll.start(100);
-        QTimer::singleShot(28000,&window,[&]{
+        QTimer::singleShot(40000,&window,[&]{
             if (auto *dialog=window.findChild<QDialog*>("stationsReports")) {
                 qWarning()<<dialog->findChild<QLabel*>("reportStatus")->text();
                 if (auto *picker=dialog->findChild<QDialog*>("airWaveSelection")) picker->reject();
@@ -135,7 +137,8 @@ int main(int argc,char **argv) {
         });
         reports->click();
         CHECK(retried && denied && attempts==2 && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
-        puts("PASS offline login, automatic report setup, midnight dates, combined SSID title, pending, official PDF flow and close.");
+        puts(singleReport ? "PASS single SSID, separate columns, preserved Client Count, matching PDF." :
+            "PASS combined SSIDs, collapsed tree, delayed double-click, browser drag, matching PDF.");
         return 0;
     }
     CHECK(reports && !reports->isVisible());

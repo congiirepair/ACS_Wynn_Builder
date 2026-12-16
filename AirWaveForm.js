@@ -163,71 +163,129 @@
             location.href).origin !== location.origin)) return stop("custom");
     if ((preparing || command === "fill") && title.value.trim()) return stop("existing");
 
-    // Restrict drag targets to the box headed Selected Options.
-    function selectedBox() {
-        const heading = labels.find(el => text(el) === "Selected Options");
-        if (!heading) return null;
-        const cell = heading.closest("th,td");
-        const column = cell?.parentElement.nextElementSibling?.cells?.[cell.cellIndex];
-        const box = column || heading.nextElementSibling || cell?.querySelector("ul,ol,[role=list]") ||
-            heading.parentElement.nextElementSibling;
-        if (!box || text(box).includes("Available Options") || text(box).includes("Report Restrictions"))
-            return null;
-        return all("ul,div,ol,td,[role=list]",box).find(el => shown(el) &&
-            el.clientHeight >= 80 && el.clientWidth >= 120) || box;
+    // AMP 8.2.15.2 provides two columns. Locate each by heading, including
+    // tables with a separate thead/tbody and divs with a pair of headers.
+    const before = (a,b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const elements = all("th,td,div,span,b,strong,label,legend,p,h1,h2,h3,h4,h5,h6,li,a,button,font,em,[role=treeitem]");
+    const labelNode=(el,name)=>Array.from(el.childNodes).find(n=>
+        n.nodeType===Node.TEXT_NODE && clean(normalize(n.nodeValue))===name);
+    function labelBounds(el,name) {
+        const node=labelNode(el,name);
+        if (!node) return el.getBoundingClientRect();
+        const range=document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect();
     }
-    const box = selectedBox();
-    if (!box) return stop("widgets");
-    const widgets = ["Client Count","Usage by SSID"];
-    const selected = text(box).replace(/Network Usage\s*:\s*/g,"Network Usage: ");
-    let extra = selected;
-    for (const widget of widgets) extra = extra.replace("Network Usage: " + widget,"").trim();
-    if (extra) return stop("widgets");
-
-    function drag(item) {
-        // Let AirWave's own handlers create the widget and its dependent controls.
-        // Older AirWave versions can use mouse-based drag rather than HTML5.
-        box.scrollIntoView({block:"center"});
-        const center = el => {
-            const r = el.getBoundingClientRect();
-            return {clientX:r.left+r.width/2,clientY:r.top+r.height/2,bubbles:true,cancelable:true,view:window};
+    function named(name, root=document) {
+        const matches=elements.filter(el => root.contains(el) && shown(el) &&
+            (labelNode(el,name) || (el.textContent.length<300 && clean(text(el))===name)));
+        return matches.filter(el => !matches.some(child => child!==el && el.contains(child)));
+    }
+    const availableHead=single(named("Available Options"));
+    const selectedHead=single(named("Selected Options"));
+    if (!availableHead || !selectedHead) return stop("widgetHeadings");
+    const restrictions=named("Report Restrictions").find(el=>before(selectedHead,el));
+    const customArea=el => shown(el) && !el.contains(selectedHead) && !el.contains(availableHead) &&
+        (!restrictions || (before(el,restrictions) && !el.contains(restrictions))) &&
+        !el.querySelector("form,input[type=submit]");
+    function column(head,caption) {
+        const cell=head.closest("td,th");
+        const row=cell?.parentElement;
+        const next=cell?.closest("table")?.rows?.[row?.rowIndex+1]?.cells?.[cell?.cellIndex];
+        if (cell && row.contains(availableHead) && row.contains(selectedHead) &&
+            !cell.contains(head===availableHead ? selectedHead : availableHead) &&
+            next && customArea(next) && next.clientHeight>=60) return next;
+        const r=labelBounds(head,caption), x=r.left+r.width/2;
+        const candidates=all("div,td,table,ul,ol,section,[role=list],[role=tree]").filter(el=>{
+            if (!before(head,el) || !customArea(el)) return false;
+            const b=el.getBoundingClientRect();
+            return b.top>=r.bottom-5 && b.top<r.bottom+90 && b.height>=60 &&
+                b.left<=x && b.right>=x && b.width>=80;
+        });
+        // Prefer the outer pane so extra selected widgets cannot be hidden
+        // by mistakenly reading only the first item inside it.
+        return candidates.find(el=>!candidates.some(other=>other!==el && other.contains(el))) || null;
+    }
+    const available=column(availableHead,"Available Options"), box=column(selectedHead,"Selected Options");
+    if (!available || !box || box.contains(available) || available.contains(box)) return stop("widgetPanes");
+    const widgets=["Client Count","Usage by SSID"];
+    const selected=new Set();
+    // Read the whole selected column. Reject other categories and repeats,
+    // even if the two wanted names also appear there.
+    const summary=normalize(box.innerText).replace(/\s*[:：]\s*/g,":").replace(/[×↕]/g,"");
+    const extra=summary.replace(/Network Usage:(Client Count|Usage by SSID)/g,(full,widget)=>{
+        if (selected.has(widget)) return full;
+        selected.add(widget);
+        return "";
+    }).trim();
+    if (extra) return stop("widgetContents");
+    const missing=widgets.filter(widget=>!selected.has(widget));
+    if (missing.length && !preparing) return stop("widgetChanged");
+    if (missing.length) {
+        const network=single(named("Network Usage",available));
+        if (!network) return stop("widgetCategory");
+        const widget=missing[0];
+        const group=network.closest("li,[role=treeitem]");
+        const tree=group?.querySelector("ul,ol,[role=group]") || available;
+        const items=named(widget,tree).filter(el=>before(network,el));
+        if (items.length>1) return stop("widgetDuplicate");
+        if (!items.length) {
+            if (request.previous!=="expand" && !widgets.some(w=>named(w,tree).length)) {
+                // Legacy AMP can put the expander in a different cell from the label.
+                const branch=network.closest("tr,li,[role=treeitem]") || network.parentElement;
+                const rect=labelBounds(network,"Network Usage");
+                const icons=all("img,button,[aria-expanded=false],[role=button],.hitarea,.tree-hit,.dynatree-expander,.jstree-ocl",branch)
+                    .filter(el=>{
+                        const r=el.getBoundingClientRect();
+                        return shown(el) && r.right<=rect.left+4 && r.bottom>rect.top && r.top<rect.bottom &&
+                            !(el.matches("button") && el.type==="submit");
+                    });
+                const toggle=icons.find(el=>el.getAttribute("aria-expanded")==="false" ||
+                    /plus|expand|open|hitarea|ocl|\+/i.test([el.alt,el.title,el.className,el.getAttribute("src"),text(el)].join(" "))) ||
+                    icons.at(-1) || network.closest("[aria-expanded=false]") || network;
+                if (!toggle.closest("input,button[type=submit]")) return follow(toggle,"expand");
+            }
+            return stop(widget===widgets[0] ? "widgetClients" : "widgetUsage");
+        }
+        const item=items[0];
+        if (item.closest("input,button[type=submit],a[href^='http']")) return stop("widgetTarget");
+        const stage=request.previous;
+        const dropped="drop:"+widget, moved="move:"+widget;
+        if (stage===moved) return stop(widget===widgets[0] ? "dropClients" : "dropUsage");
+        item.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        const center=el=>{
+            const r=el===item ? labelBounds(item,widget) : el.getBoundingClientRect();
+            return {clientX:r.left+r.width/2,clientY:r.top+r.height/2};
         };
-        const from = center(item), to = center(box);
-        if (item.draggable || item.closest('[draggable=true]')) {
-            const dataTransfer = new DataTransfer();
-            const send = (el,event,pos) => el.dispatchEvent(new DragEvent(event,{...pos,dataTransfer}));
+        const from=center(item);
+        if (stage!==widget && stage!==dropped) {
+            // AirWave supports double-click to add. Check the result on a
+            // subsequent pass before attempting any drag or the next item.
+            item.dispatchEvent(new MouseEvent("dblclick",{...from,detail:2,bubbles:true,cancelable:true,view:window}));
+            return state("advance",{step:widget});
+        }
+        const target=all("ul,ol,div,[role=list],table",box).find(el=>shown(el) &&
+            el.clientHeight>=60 && el.clientWidth>=80) || box;
+        const to=center(target);
+        if (stage===widget && item.closest('[draggable=true]')) {
+            const dataTransfer=new DataTransfer();
+            const send=(el,event,pos)=>el.dispatchEvent(new DragEvent(event,
+                {...pos,bubbles:true,cancelable:true,view:window,dataTransfer}));
             send(item,"dragstart",from);
-            send(box,"dragenter",to);
-            send(box,"dragover",to);
-            send(box,"drop",to);
+            send(target,"dragenter",to);
+            send(target,"dragover",to);
+            send(target,"drop",to);
             send(item,"dragend",to);
-        } else {
-            const mouse = (el,event,pos) => el.dispatchEvent(new MouseEvent(event,
-                {...pos,buttons:event === "mouseup" ? 0 : 1,button:0}));
-            mouse(item,"mousedown",from);
-            mouse(item,"mousemove",{...from,clientX:from.clientX+12});
-            mouse(box,"mousemove",to);
-            mouse(box,"mouseup",to);
+            return state("advance",{step:dropped});
         }
-    }
-    for (const widget of widgets) {
-        if (selected.includes("Network Usage: " + widget)) continue;
-        if (!preparing) return stop("widgets");
-        const item = single(all("a,span,li,div,td,[draggable=true]").filter(el =>
-            el.childElementCount === 0 && text(el) === widget && shown(el) && !box.contains(el)));
-        if (!item) {
-            const heading = labels.find(el => text(el) === "Network Usage" && !box.contains(el));
-            const expand = heading?.querySelector('img,[aria-expanded=false]') ||
-                heading?.previousElementSibling?.closest('img,[aria-expanded=false]') ||
-                heading?.closest("li,tr")?.querySelector('[aria-expanded=false],img[alt="+"]') ||
-                (heading && single(all("img",heading.parentElement))) ||
-                (heading && getComputedStyle(heading).cursor==="pointer" ? heading : null);
-            if (expand && request.previous !== "expand") return follow(expand,"expand");
-            return stop("widgets");
-        }
-        if (request.previous === widget) return stop("widgets");
-        drag(item);
-        return state("advance",{step:widget});
+        // Mouse-driven trees need a real press, several moves and release.
+        // Only return coordinates after a hit test inside both verified panes.
+        const hit=pos=>document.elementFromPoint(pos.clientX,pos.clientY);
+        const source=hit(from), destination=hit(to);
+        if (!source || !destination || !item.contains(source) || !box.contains(destination) ||
+            destination.closest("a,input,button,select,textarea") || to.clientX<=from.clientX)
+            return stop("widgetTarget");
+        return state("drag",{step:moved,x:from.clientX,y:from.clientY,tx:to.clientX,ty:to.clientY});
     }
     const ssidLabel = /^(?:Filter by |Limit to |Restrict to )?SSIDs?(?: Filter| Restriction)?$/i;
     const choice = value => clean(value).replace(/^[- ]+|[- ]+$/g,"").replace(/ SSIDs?$/i,"").toLowerCase();
@@ -267,7 +325,6 @@
     }
 
     const usage = labels.find(el => text(el) === "Usage by SSID:" && !box.contains(el));
-    const before = (a,b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     if (!usage || !before(filterRow,usage)) return stop("ssids");
     const boxes = all("input[type=checkbox]").filter(el => before(filterRow,el) && before(el,usage));
     const ssids = boxes.map(caption);

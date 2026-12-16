@@ -287,7 +287,18 @@ class ReportWindow final : public QDialog {
         draft={};
         hidePages();
         static const QMap<QString,QString> hints{
-            {"widgets","Couldn’t select Client Count and Usage by SSID."},
+            {"widgetHeadings","W1 · AirWave’s Available or Selected Options heading was missing or ambiguous."},
+            {"widgetPanes","W2 · Couldn’t identify both Custom Options lists."},
+            {"widgetCategory","W3 · Couldn’t locate Network Usage in Available Options."},
+            {"widgetClients","W4 · Client Count wasn’t visible under Network Usage."},
+            {"widgetUsage","W5 · Usage by SSID wasn’t visible under Network Usage."},
+            {"widgetDuplicate","W6 · More than one available widget matched."},
+            {"widgetTarget","W7 · The report widget or drop area was obscured."},
+            {"widgetInput","W8 · WebView2 couldn’t complete the widget drag."},
+            {"dropClients","W9 · AirWave didn’t add Client Count to Selected Options."},
+            {"dropUsage","W10 · AirWave didn’t add Usage by SSID to Selected Options."},
+            {"widgetContents","W11 · Selected Options has unexpected or duplicate entries."},
+            {"widgetChanged","W12 · The selected report widgets changed. Nothing was submitted."},
             {"custom","Couldn’t open a blank Custom report."},
             {"existing","AirWave returned a saved definition. It was left unchanged."},
             {"filter","Couldn’t set the SSID filter."},
@@ -307,6 +318,37 @@ class ReportWindow final : public QDialog {
             status->setText(hints.value(reason,"Couldn’t verify the AirWave report page."));
             retry->show();
         }
+    }
+    // Send input only to the embedded report view. No system cursor, window
+    // activation or remote debugging port. Abort on navigation or cancellation.
+    void dragWidget(QPointF from,QPointF to,int tick,int current) {
+        if (mode!=Mode::Prepare || generation!=current || blocked || !browser) return;
+        // Keep the native host hidden, but allow the renderer to process
+        // pointer input. A suspended renderer may never acknowledge a move.
+        if (tick==0 && (!host->isHidden() || FAILED(controller->put_IsVisible(TRUE))))
+            return manual("widgetInput");
+        constexpr int moves=12;
+        const bool press=tick==1, release=tick==moves+2;
+        const auto pos=from+(to-from)*(qBound(0,tick-1,moves)/double(moves));
+        const QJsonObject event{
+            {"type",press ? "mousePressed" : release ? "mouseReleased" : "mouseMoved"},
+            {"x",pos.x()},{"y",pos.y()},{"button",tick==0 ? "none" : "left"},
+            {"buttons",tick==0 || release ? 0 : 1},{"clickCount",press || release ? 1 : 0}
+        };
+        const auto params=QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Compact)).toStdWString();
+        auto sent=Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [self=QPointer<ReportWindow>(this),from,to,tick,current,release,press](HRESULT hr,LPCWSTR) -> HRESULT {
+                if (!self || self->generation!=current || self->mode!=Mode::Prepare) return S_OK;
+                if (release) self->controller->put_IsVisible(FALSE);
+                if (FAILED(hr)) self->manual("widgetInput");
+                else if (release) self->later("prepare",850);
+                else QTimer::singleShot(press ? 175 : 25,self,[self,from,to,tick,current]{
+                    self->dragWidget(from,to,tick+1,current);
+                });
+                return S_OK;
+            });
+        if (FAILED(browser->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",params.c_str(),sent.Get())))
+            manual("widgetInput");
     }
     void handleResult(const QJsonObject &result) {
         const auto page = result["page"].toString();
@@ -358,16 +400,38 @@ class ReportWindow final : public QDialog {
                 return beginReport();
         }
         if (mode==Mode::Prepare) {
+#ifdef ACS_FORM_CHECKS
+            qInfo()<<"Report setup"<<page<<reason<<result["step"].toString();
+#endif
             if (++steps>45 || elapsed.elapsed()>30000) return manual(reason);
+            if (page=="drag") {
+                const auto step=result["step"].toString();
+                if (step!="move:Client Count" && step!="move:Usage by SSID") return manual("widgetTarget");
+                const QPointF from(result["x"].toDouble(-1),result["y"].toDouble(-1));
+                const QPointF to(result["tx"].toDouble(-1),result["ty"].toDouble(-1));
+                const QRectF viewport(0,0,4096,4096);
+                if (!viewport.contains(from) || !viewport.contains(to) || from.x()>=to.x())
+                    return manual("widgetTarget");
+                previous=step;
+                const int current=generation;
+                QTimer::singleShot(5000,this,[this,current] {
+                    if (generation==current && mode==Mode::Prepare) manual("widgetInput");
+                });
+                return dragWidget(from,to,0,current);
+            }
             if (page=="advance") {
                 previous=result["step"].toString();
                 if (previous=="filter") busy("Loading SSIDs…");
-                else if (previous=="Client Count" || previous=="Usage by SSID") busy("Selecting report widgets…");
+                else if (previous=="Client Count" || previous=="Usage by SSID" || previous.startsWith("drop:")) {
+                    busy("Selecting "+previous.section(':',-1)+"…");
+                    return later("prepare",1250);
+                }
                 return later("prepare",500);
             }
             if (page=="loading" || (page=="manual" &&
-                (reason=="custom" || reason=="filter" || reason=="ssids" || reason=="widgets" || reason=="dates"))) {
-                if (elapsed.elapsed()<12000) return later("prepare",500);
+                (reason=="custom" || reason=="filter" || reason=="ssids" || reason=="dates" ||
+                 reason.startsWith("widget") || reason.startsWith("drop")))) {
+                if (elapsed.elapsed()<18000) return later("prepare",500);
             }
             if (page=="choose") {
                 progress->hide();
@@ -636,6 +700,7 @@ class ReportWindow final : public QDialog {
         }
         const auto html=QString::fromUtf8(fixture.readAll().replace("/*FORM_SCRIPT*/",script.readAll())
             .replace("/*SIGNED_IN*/false",fixtureSignedIn ? "true" : "false")
+            .replace("/*SINGLE_REPORT*/false",QCoreApplication::arguments().contains("--single-report") ? "true" : "false")
             .replace("/*PDF_DATA*/",pdfData.toBase64())).toStdWString();
         const HRESULT result=browser->NavigateToString(html.c_str());
 #elif defined(ACS_QA_BUILD)

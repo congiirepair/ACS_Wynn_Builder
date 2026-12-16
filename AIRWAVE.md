@@ -10,6 +10,12 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 4. Click **Generate Report** once. The app prepares **Client Count** and **Usage by SSID**, verifies the selected networks and dates, and checks that scheduling, email and automatic export are off. It then uses AirWave's **Add and Run**, which saves a report definition on the server.
 5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. If the session is interrupted or the result is ambiguous, check the AirWave Generated list before trying again. Closing the window does not cancel an already submitted report.
 
+## Widget selection
+
+The app opens Network Usage and checks Selected Options after each [AirWave widget selection](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/AWUserGuide/Chapter8_Reports/Defining_Reports.htm). It tries a double-click first and falls back to dragging the missing item within the hidden report view. It checks both widgets again before submission. Unexpected, missing or duplicate widgets stop the run.
+
+If setup stops, share only the short W code and message. W1–W3 identify the headings, lists and Network Usage branch. W4–W6 identify missing or ambiguous choices. W7–W10 cover drag targets and input. W11–W12 indicate an unexpected or changed selection.
+
 ## Certificate warnings
 
 On the company VPN, open **Stations Casinos → AirWave Reports**. If **Continue** appears, the self-signed certificate matches the copy provided for Stations. Hover over **Continue** to see its SHA-256 fingerprint. Compare it with a known, trusted copy before signing in. If you are unsure, close the window.
@@ -24,4 +30,4 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-The offline fixture uses synthetic credentials and in-memory WebView2 responses. It checks reserved characters, an access denial and a redirect after an explicit second click. It also exercises both SSID filter styles, multi-selection, widgets, calendar dates, a pending report alongside an older run, and PDF preview. It uses synthetic data. The screenshots establish labels and workflow only. Test the actual markup, drag handling, Pacific times, generated result, PDF download and saving on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
+The offline fixture uses synthetic credentials and in-memory WebView2 responses. Run the browser check twice, adding `--single-report` the second time. The combined case uses a collapsed tree, delayed updates and a drag requiring browser input. The single case uses independent columns with one preselected widget. Both test sign-in denial and recovery, calendar dates, an older report with the same title and PDF preview. The screenshots establish labels and workflow only. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

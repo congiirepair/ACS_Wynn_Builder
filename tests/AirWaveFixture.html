@@ -5,7 +5,7 @@
 <section>Reports</section>
 <main></main>
 <template id="defs">
-  <div>Report definitions:</div><button onclick="document.querySelector('main').innerHTML=custom.innerHTML">Add</button> New Report Definition
+  <div>Report definitions:</div><button onclick="openCustom()">Add</button> New Report Definition
 </template>
 <template id="custom">
 <h2>Report Definition</h2>
@@ -34,8 +34,60 @@
 </table>
 <button onclick="addAndRun()">Add and Run</button>
 </template>
+<template id="legacy">
+  <table><thead><tr><th><b>Available Options</b></th><th><strong>Selected Options</strong></th></tr></thead>
+  <tbody><tr><td style="width:390px">
+    <div>Client sessions</div>
+    <ul><li><button type="button" aria-expanded="false" class="expand">+</button><span><b>Network Usage</b></span>
+      <ul hidden><li>Usage</li><li class="clients"><span>Client <b>Count</b></span></li>
+      <li>Usage and Client Count by Folder</li><li class="usage"><span>Usage by <i>SSID</i></span></li>
+      <li>Total Usage</li></ul>
+    </li></ul>
+  </td><td><div class="target" style="width:400px;height:300px;border:1px solid gray"></div></td></tr></tbody></table>
+</template>
 <script>
 let dragged, submitted=0;
+const singleReport=/*SINGLE_REPORT*/false;
+function openCustom() {
+    root.innerHTML=custom.innerHTML;
+    if (singleReport) {
+        // Two independent columns, with a widget already selected.
+        root.querySelector("table").outerHTML=`
+        <div style="display:flex;gap:10px">
+          <div style="width:350px"><h4>Available Options</h4>
+            <div style="min-height:260px"><b>Network Usage</b>
+            <div>Client Count</div><div class="choice"><span>Usage by SSID</span></div></div>
+          </div>
+          <div style="width:350px"><h4>Selected Options</h4>
+            <div class="target" style="min-height:260px"><div>Network Usage: Client Count</div></div>
+          </div>
+        </div>`;
+        root.querySelector(".choice").ondblclick=()=>{
+            root.querySelector(".target").insertAdjacentHTML("beforeend","<div>Network Usage: Usage by SSID</div>");
+        };
+        return;
+    }
+    root.querySelector("table").outerHTML=legacy.innerHTML;
+    const target=root.querySelector(".target");
+    const expander=root.querySelector(".expand");
+    const clients=root.querySelector(".clients"), usage=root.querySelector(".usage");
+    expander.onclick=()=>{expander.parentElement.querySelector("ul").hidden=false;};
+    clients.ondblclick=()=>{
+        clients.remove();
+        setTimeout(()=>target.innerHTML='<div><b>Network Usage:</b> Client Count</div>',450);
+    };
+    // The second item requires browser-delivered mouse input over multiple frames.
+    let down=0, moves=0;
+    usage.onmousedown=e=>{ if(e.isTrusted && e.buttons===1) down=performance.now(); };
+    document.onmousemove=e=>{ if(down && e.buttons===1 && e.isTrusted) moves++; };
+    document.onmouseup=e=>{
+        if (down && e.isTrusted && moves>=4 && performance.now()-down>=100 && target.contains(e.target)) {
+            target.insertAdjacentHTML("beforeend","<div><strong>Network Usage:</strong> Usage by SSID</div>");
+            usage.remove();
+        }
+        down=0;
+    };
+}
 function addAndRun() {
     if (++submitted!==1) throw Error("Resubmitted");
     const title=document.querySelector("#title").value;
@@ -49,6 +101,7 @@ function addAndRun() {
         '<tr><td>01/01/2020 12:00 AM PST</td><td></td><td>Custom</td><td>(Multiple...)</td><td>operator</td><td></td><td></td></tr></table>';
     const old=root.querySelector("tr:last-child");
     old.cells[1].textContent=title;
+    if (singleReport) old.cells[3].textContent="SSID "+title;
     old.cells[5].textContent=start;
     old.cells[6].textContent=end;
     const row=old.cloneNode(true);
@@ -74,8 +127,9 @@ function addAndRun() {
 function check() {
     const selection = [...document.querySelectorAll("#choices input")].map(e=>e.checked);
     const value = id => document.getElementById(id).value;
-    if (JSON.stringify(selection)!=="[true,false,true]" || value("filter")!=="Selected" ||
-        !document.querySelector("#column").checked || value("title")!=="Group A, Second & third" ||
+    const one=singleReport && root.querySelector(".choice");
+    if (JSON.stringify(selection)!==(one ? "[true,false,false]" : "[true,false,true]") || value("filter")!=="Selected" ||
+        !document.querySelector("#column").checked || value("title")!==(one ? "Group A" : "Group A, Second & third") ||
         !value("start").endsWith(" 00:00") || value("start")===value("end")) {
         document.querySelector("#title").value = "Invalid combination";
     }
@@ -103,8 +157,17 @@ try {
     document.getElementById("title").value="Existing";
     verify(run("prepare").reason==="existing");
     document.getElementById("title").value="";
-    verify(run("prepare").step==="Client Count");
-    verify(run("prepare").step==="Usage by SSID");
+    for(const widget of ["Client Count","Usage by SSID"]) {
+        verify(run("prepare").step===widget);
+        verify(run("prepare",{previous:widget}).step==="drop:"+widget);
+    }
+    const selected=root.querySelector("[ondrop]");
+    const other=selected.firstElementChild.cloneNode(true);
+    selected.append(other);
+    verify(run("prepare").reason==="widgetContents");
+    other.textContent="Network Usage: Total Usage";
+    verify(run("prepare").reason==="widgetContents");
+    other.remove();
     document.getElementById("filter").outerHTML='<label><input type=radio name=ssid checked>All</label><label><input type=radio name=ssid onchange="document.getElementById(&quot;choices&quot;).hidden=false">Selected</label>';
     verify(run("prepare").step==="filter" && run("prepare").page==="choose");
     const values={title:"Example",start:"12/15/2026 00:00",end:"12/16/2026 00:00"};
@@ -116,9 +179,23 @@ try {
     verify(run("submit",{...request,end:values.start}).reason==="changed");
     root.querySelector("[name=email]").checked=false;
     verify(run("submit",request).reason==="delivery" && submitted===0);
+    selected.lastElementChild.remove();
+    verify(run("submit",request).reason==="widgetChanged" && submitted===0);
+    selected.append(Object.assign(document.createElement("div"),{textContent:"Network Usage: Usage by SSID"}));
     document.getElementById("title").value="";
     document.querySelector("#choices label").lastChild.textContent="Group AA";
     verify(run("prepare").reason==="ssids");
+    root.innerHTML=custom.innerHTML;
+    root.querySelector("table").outerHTML=`
+        <table><tr>
+        <td>Available Options<div style="width:300px;height:140px">
+          <b>Network Usage</b><div>Client Count</div><div>Client Count</div>
+        </div></td>
+        <td>Selected Options<div style="width:300px;height:140px"></div></td>
+        </tr></table>`;
+    verify(run("prepare").reason==="widgetDuplicate" && submitted===0);
+    root.querySelector("td:last-child").remove();
+    verify(run("prepare").reason==="widgetHeadings" && submitted===0);
     // No surrounding form, several text fields, and no standard submit button.
     root.innerHTML='<input><input><input type=password><span role="button">Log In</span>';
     verify(run("inspect").page==="login");
