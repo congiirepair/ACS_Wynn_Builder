@@ -1946,7 +1946,50 @@ struct SshAuthApi {
     decltype(&ssh_userauth_kbdint_getnprompts) count = ssh_userauth_kbdint_getnprompts;
     decltype(&ssh_userauth_kbdint_getprompt) prompt = ssh_userauth_kbdint_getprompt;
     decltype(&ssh_userauth_kbdint_setanswer) answer = ssh_userauth_kbdint_setanswer;
+    decltype(&ssh_userauth_list) methods = ssh_userauth_list;
 };
+
+// Check libssh's effective options after ssh_connect processes local SSH config.
+// Host-key trust is checked separately before either authentication method runs.
+static QString controllerLoginMismatch(ssh_session session, const QString &host, const QString &user) {
+    auto matches = [session](ssh_options_e option, const QString &expected) {
+        char *value = nullptr;
+        const bool ok = ssh_options_get(session, option, &value) == SSH_OK
+            && value && !expected.isEmpty() && expected.toUtf8() == QByteArray(value);
+        if (value) ssh_string_free_char(value);
+        return ok;
+    };
+    unsigned int port = 0;
+    if (!matches(SSH_OPTIONS_HOST, host) || ssh_options_get_port(session, &port) != SSH_OK || port != 22)
+        return "SSH could not confirm the selected controller and port 22. No password was sent.";
+    if (!matches(SSH_OPTIONS_USER, user))
+        return "SSH could not confirm the username entered on the form. No password was sent.";
+    return {};
+}
+
+static QString sshDenial(bool interactive, bool answered, int methods) {
+    QString reason;
+    if (interactive && !answered)
+        reason = "SSH rejected keyboard-interactive before a password prompt. No password was sent.";
+    else if (interactive)
+        reason = "SSH rejected the login after the app answered the keyboard-interactive password prompt.";
+    else
+        reason = "SSH rejected the password sign-in request.";
+
+    // Only report the method flags from the failure packet. No server text,
+    // entered values or extra authentication requests are needed.
+    QStringList offered;
+    if (methods > 0) {
+        if (methods & SSH_AUTH_METHOD_PASSWORD) offered << "password";
+        if (methods & SSH_AUTH_METHOD_INTERACTIVE) offered << "keyboard-interactive";
+        if (methods & SSH_AUTH_METHOD_PUBLICKEY) offered << "public key";
+        if (methods & SSH_AUTH_METHOD_GSSAPI_MIC) offered << "GSSAPI";
+        if (methods & SSH_AUTH_METHOD_HOSTBASED) offered << "host-based";
+    }
+    if (!offered.isEmpty()) reason += "\nServer listed " + offered.join(", ") + ".";
+    return reason + "\nNo retry was made. Rejection time " +
+        QDateTime::currentDateTimeUtc().toString("yyyy-MM-dd HH:mm:ss 'UTC'");
+}
 
 // Run exactly the chosen method after host verification. Never try a second
 // password on denial or substitute the password for an OTP or a new password.
@@ -1955,12 +1998,12 @@ static QString authenticateController(ssh_session session, const QString &pass,
     if (pass.isEmpty() || pass.contains(QChar::Null))
         return "Enter a valid controller password.";
     int result;
+    bool answered = false;
     if (!keyboardInteractive) {
         auto bytes = pass.toUtf8();
         result = api.password(session, nullptr, bytes.constData());
         bytes.fill(0);
     } else {
-        bool answered = false;
         int exchanges = 0;
         while ((result = api.interactive(session, nullptr, nullptr)) == SSH_AUTH_INFO) {
             if (++exchanges > 4)
@@ -1982,8 +2025,7 @@ static QString authenticateController(ssh_session session, const QString &pass,
     if (result == SSH_AUTH_SUCCESS) return {};
     if (result == SSH_AUTH_PARTIAL) return "SSH requires additional verification. Check with the controller administrator.";
     if (result == SSH_AUTH_DENIED)
-        return QString("SSH %1 sign-in was rejected. Check the controller username and SSH access. No retry was made.")
-            .arg(keyboardInteractive ? "keyboard-interactive" : "password");
+        return sshDenial(keyboardInteractive, answered, api.methods(session, nullptr));
     return "SSH sign-in could not finish. Check the connection to the controller.";
 }
 
@@ -2039,7 +2081,9 @@ void SshWorker::run() {
     }
     emit updateLog(">>> Stage: SSH transport established.");
     emit updateLog(">>> Stage: authenticating...");
-    const auto authError = authenticateController(session, password, !isCiscoDeploy && deployOptions.keyboardInteractive);
+    auto authError = controllerLoginMismatch(session, targetIp, username);
+    if (authError.isEmpty())
+        authError = authenticateController(session, password, !isCiscoDeploy && deployOptions.keyboardInteractive);
     if (!authError.isEmpty()) {
         emit updateLog(">>> ERROR: " + authError + " No deployment commands were sent.");
         password.fill('0');
@@ -2300,7 +2344,9 @@ void ControllerSessionManager::connectPersistent(QString ip, QString user, QStri
         emit connectionStateChanged(false,isCiscoMode,QString(),QString());
         return;
     }
-    const auto authError = authenticateController(session, pass, !isCiscoMode && keyboardInteractive);
+    auto authError = controllerLoginMismatch(session, ip, user);
+    if (authError.isEmpty())
+        authError = authenticateController(session, pass, !isCiscoMode && keyboardInteractive);
     if (!authError.isEmpty()) {
         const QString error = controllerLabel + " " + authError;
         closeSession();

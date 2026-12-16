@@ -739,10 +739,24 @@ int main(int argc,char **argv) {
             Q_ARG(QString, QString()), Q_ARG(QString, QString(" ")), Q_ARG(QString, QString("fake")),
             Q_ARG(bool, false), Q_ARG(bool, false)));
         CHECK(refusal.contains("username"));
+        auto options = ssh_new();
+        CHECK(options);
+        const QString login = "Example\\Case.User";
+        applySshOptions(options, "fixture.invalid", login, false, 4);
+        CHECK(controllerLoginMismatch(options, "fixture.invalid", login).isEmpty());
+        CHECK(controllerLoginMismatch(options, "other.invalid", login).contains("controller"));
+        CHECK(controllerLoginMismatch(options, "fixture.invalid", login.toLower()).contains("username"));
+        const int alternatePort = 2222;
+        CHECK(ssh_options_set(options, SSH_OPTIONS_PORT, &alternatePort) == SSH_OK);
+        CHECK(controllerLoginMismatch(options, "fixture.invalid", login).contains("port 22"));
+        ssh_free(options);
         static int attempts, rounds, answers, response, prompts;
         static QByteArray received, question;
         static char echo;
         SshAuthApi fake;
+        fake.methods = [](ssh_session, const char*) -> int {
+            return SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY;
+        };
         fake.password = [](ssh_session, const char*, const char *bytes) {
             ++attempts; received = bytes; return response;
         };
@@ -773,6 +787,26 @@ int main(int argc,char **argv) {
             CHECK(attempts == 1 && rounds == 2 && answers == 1 && received == value.toUtf8());
         }
         sshPassword->clear();
+        response = SSH_AUTH_DENIED;
+        rounds = answers = attempts = 0;
+        const auto late = authenticateController(nullptr, "fixture-secret", true, fake);
+        CHECK(late.contains("after the app answered") && !late.contains("fixture-secret"));
+        CHECK(late.contains("password, public key") && late.contains("UTC"));
+        CHECK(rounds == 2 && answers == 1 && !attempts);
+        const auto normalInteractive = fake.interactive;
+        fake.interactive = [](ssh_session, const char*, const char*) -> int {
+            ++rounds;
+            return SSH_AUTH_DENIED;
+        };
+        rounds = answers = attempts = 0;
+        const auto early = authenticateController(nullptr, "fixture-secret", true, fake);
+        CHECK(early.contains("No password was sent") && !early.contains("fixture-secret"));
+        CHECK(rounds == 1 && !answers && !attempts);
+        fake.interactive = normalInteractive;
+        prompts = rounds = 0;
+        CHECK(authenticateController(nullptr, "fixture-secret", true, fake).contains("No password was sent"));
+        CHECK(rounds == 2 && !answers && !attempts);
+        CHECK(!sshDenial(false, false, -1).contains("Server listed"));
         for (const auto &scenario : {"otp", "change", "echo", "multiple", "repeat", "empty"}) {
             const QString kind(scenario);
             question = kind == "otp" ? "OTP:" : kind == "change" ? "New password:" : "Password:";
