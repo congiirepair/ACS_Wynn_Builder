@@ -22,12 +22,15 @@
 <tr><td>Group:</td><td><select><option>-- All Groups --</option><option>Selected</option></select></td></tr>
 <tr><td>SSID:</td><td><select name="scope" onchange="setTimeout(()=>document.querySelector('#choices').hidden=false,750)">
 <option value="all">Use all SSIDs</option><option value="selected">Use selected SSIDs</option></select></td></tr>
+<tr hidden><td>Client Count:</td><td><label><input name="client_columns" type="checkbox" value="max" checked>Max Clients</label></td></tr>
 <tr id="choices" hidden><td></td><td>
 <input type="checkbox" id="master" onclick="this.form.dataset.bulk='yes'"><label for="master">Select All</label><br>
+<input type="checkbox" hidden name="cols" value="count" checked>
 <input type="checkbox" name="network" value="A">Group A<br>
 <input type="checkbox" name="network" value="AA">Group AA<br>
 <input type="checkbox" name="network" value="B"><span>Second &amp; third</span>
 </td></tr>
+<tr style="display:none"><td>Usage:</td><td><input type=checkbox name="usage_columns" value="interval" checked>Interval</td></tr>
 <tr><td>Usage by SSID:</td><td>
 <label><input name="column" type="checkbox" value="interval" checked>Interval</label>
 <label><input name="column" type="checkbox" value="name" checked>SSID</label>
@@ -58,6 +61,7 @@ document.querySelector("form").onsubmit=function(event) {
     const widgets=[...document.querySelectorAll("#selected div")].map(el=>el.textContent);
     if (event.submitter.value!=="Add and Run" || this.dataset.bulk || fields.get("scope")!=="selected" ||
         widgets.join("|")!=="Network Usage: Client Count|Network Usage: Usage by SSID" ||
+        fields.get("client_columns")!=="max" || fields.get("usage_columns")!=="interval" || fields.get("cols")!=="count" ||
         fields.getAll("column").join(",")!=="interval,name,maximum" ||
         fields.getAll("network").join(",")!=="/*NETWORKS*/" ||
         fields.get("title")!=="/*TITLE*/" || fields.get("start")!=="/*START*/"+"/*TIME*/" ||

@@ -20,6 +20,8 @@ The app opens Network Usage and checks Selected Options after each [AirWave widg
 
 The picker shows individual networks. AirWave's leading **Select All** or **All SSIDs** checkbox stays out of the list. The app only clicks individual networks and checks the final selection before **Add and Run**. If AirWave still has all networks selected for a partial request, the app stops.
 
+Hidden report columns keep their existing settings. The app checks hidden selections against the network list, field names and labels before submission. S5 means a hidden selection could affect network coverage. No report was submitted.
+
 After widget selection the app checks the checklist, title, dates, scheduling, email and export controls together. It repeats these checks immediately before submission. The initial check never runs a report.
 
 If setup stops, share only the short code and any additional field names in the status line. W1–W12 cover widget selection, F1–F5 identify the SSID filter, and S1–S9 identify checklist problems. Leave out network names, credentials and page contents.

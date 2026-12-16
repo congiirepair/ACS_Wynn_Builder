@@ -312,7 +312,7 @@ class ReportWindow final : public QDialog {
             {"ssidEmpty","S2 · No individual SSID checkboxes appeared."},
             {"ssidCaption","S3 · A network checkbox had no readable name."},
             {"ssidDuplicate","S4 · Multiple network checkboxes have the same name."},
-            {"ssidHidden","S5 · A hidden checkbox is selected. Nothing was submitted."},
+            {"ssidHidden","S5 · A hidden selection could include another SSID. Nothing was submitted."},
             {"ssidBulk","S6 · Couldn’t verify Select All against the individual networks."},
             {"ssidDisabled","S7 · A network checkbox is disabled."},
             {"ssidScope","S8 · A checkbox belongs to another form."},

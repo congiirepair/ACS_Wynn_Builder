@@ -394,11 +394,11 @@
     // network or click it, even when clearing an existing selection.
     const bulkLabel = s => /^(?:select all(?: ssids?)?|all ssids?)$/i.test(clean(normalize(s)));
     let bulk = null;
-    const boxes = [], ssids = [];
+    const boxes = [], ssids = [], hiddenChecked = [];
     for (const el of all("input[type=checkbox]")) {
         if (!before(filter,el) || !before(el,usage)) continue;
         if (!shown(el) && !Array.from(el.labels || []).some(shown)) {
-            if (el.checked && !el.matches(":disabled")) issues.add("ssidHidden");
+            if (el.checked && !el.matches(":disabled") && el.form === title.form) hiddenChecked.push(el);
             continue;
         }
         if (el.form !== title.form) issues.add("ssidScope");
@@ -412,6 +412,28 @@
         if (el.matches(":disabled")) issues.add("ssidDisabled");
         boxes.push(el);
         ssids.push(name);
+    }
+    // Hidden widget settings can sit on either side of the SSID checklist.
+    // Resolve the checklist again on each pass, including just before submit.
+    // Never change a hidden setting. Treat matching form keys as part of the
+    // selection even when a checked input was moved outside the list.
+    if (hiddenChecked.length && boxes.length) {
+        const first = boxes.length === 1 && bulk ? bulk : boxes[0];
+        let list = first.parentElement;
+        while (list && !list.contains(boxes[boxes.length-1])) list = list.parentElement;
+        const separateList = (boxes.length > 1 || bulk) && list && !list.contains(filter) && !list.contains(usage);
+        const key = el => el.name.toLowerCase().replace(/(?:\[\d*\]|[_-]\d+)+$/,"");
+        const keys = new Set(boxes.map(key).filter(Boolean));
+        const names = new Set(ssids);
+        for (const el of hiddenChecked) {
+            const label = caption(el);
+            const outside = separateList && !list.contains(el);
+            const column = /(?:^|[^a-z])(?:columns?|cols)(?:[^a-z]|$)/i.test(el.name);
+            const networkField = /ssid|(?:^|[^a-z])networks?(?:[^a-z]|$)/i.test(el.name+" "+el.id);
+            if (keys.has(key(el)) || names.has(label) || bulkLabel(label) ||
+                (!column && (!outside || networkField)))
+                issues.add("ssidHidden");
+        }
     }
     if (!boxes.length && !issues.has("ssidCaption")) issues.add("ssidEmpty");
     if (new Set(ssids).size !== ssids.length) issues.add("ssidDuplicate");
