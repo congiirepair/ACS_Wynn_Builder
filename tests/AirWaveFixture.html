@@ -167,6 +167,25 @@ try {
     verify(run("watch",{title:"Example"}).reason==="different");
     root.innerHTML='<h3>Generated on Tuesday</h3><a>PDF export</a><button>Print report</button>';
     verify(run("export",{title:"Other report"}).reason==="different");
+    const tracked={title:"Group A",ssids:["Group A"],since:Date.UTC(2020,0,1),
+        start:"12/15/2020 00:00",end:"12/16/2020 00:00"};
+    const stamp="12/16/2020 8:05 AM PST";
+    const from="12/15/2020 12:00 AM PST", to="12/16/2020 12:00 AM PST";
+    root.innerHTML='<h2>Group AA for SSID Group AA</h2>'+from+' to '+to+
+        '<br>Generated on '+stamp+'<a>PDF export</a>';
+    verify(run("export",tracked).reason==="different");
+    root.querySelector("h2").textContent="Group A for SSID Group A";
+    verify(run("watch",tracked).page==="matched");
+    verify(run("watch",{...tracked,since:Date.UTC(2021,0,1)}).reason==="different");
+    verify(run("watch",{...tracked,end:tracked.start}).reason==="different");
+    const row='<tr><td>Group A</td><td>'+stamp+'</td><td>SSID Group A</td>'+
+        '<td>Custom</td><td>operator</td><td>'+to+'</td><td>'+from+'</td></tr>';
+    root.innerHTML='<div>Log out operator</div><h3>Generated reports:</h3><table><tr><th>Title ▲</th>'+
+        '<th>Generation Time</th><th>Subject</th><th>Type</th><th>User</th><th>Report End</th>'+
+        '<th>Report Start</th></tr>'+row+row+'</table>';
+    verify(run("watch",tracked).reason==="different");
+    root.querySelector("tr:last-child").remove();
+    verify(run("watch",{...tracked,since:Date.UTC(2021,0,1)}).page==="waiting");
     root.innerHTML=custom.innerHTML;
     document.getElementById("title").value="Existing";
     verify(run("prepare").reason==="existing");
@@ -252,6 +271,11 @@ try {
     verify(run("submit",request).reason==="filterChanged" && submitted===0);
     root.querySelector("#filter").checked=true;
     verify(run("submit",{...request,end:values.start}).reason==="changed");
+    for (const time of ["12:00 PM","00:01","00:00 tomorrow","00:00 PDT"]) {
+        root.querySelector("#end").value="12/16/2026 "+time;
+        verify(run("submit",request).issues.includes("end") && submitted===0);
+    }
+    root.querySelector("#end").value=values.end;
     root.querySelector("[name=email]").checked=false;
     verify(run("submit",request).reason==="delivery" && submitted===0);
     root.querySelector("[name=email]").checked=true;

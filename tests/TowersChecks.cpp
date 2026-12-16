@@ -137,7 +137,10 @@ int main(int argc,char **argv) {
         });
         reports->click();
         CHECK(retried && denied && attempts==2 && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
-        puts(singleReport ? "PASS single SSID, separate columns, preserved Client Count, matching PDF." :
+        if (app.arguments().contains("--paged-report"))
+            puts(singleReport ? "PASS single SSID, formatted midnight, redirect, pending row and downloaded PDF." :
+                "PASS combined SSIDs, redirect, sorted pending list and downloaded PDF.");
+        else puts(singleReport ? "PASS single SSID, separate columns, preserved Client Count, matching PDF." :
             "PASS combined SSIDs, collapsed tree, delayed double-click, browser drag, matching PDF.");
         return 0;
     }

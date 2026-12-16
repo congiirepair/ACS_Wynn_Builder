@@ -24,6 +24,8 @@
 #include <QPdfWriter>
 #include <QPainter>
 #include <QBuffer>
+#include <QCoreApplication>
+#include "tests/AirWavePages.h"
 #endif
 #include <QElapsedTimer>
 #include <QPushButton>
@@ -562,8 +564,12 @@ class ReportWindow final : public QDialog {
         const QUrl url(QString::fromWCharArray(raw),QUrl::StrictMode);
         CoTaskMemFree(raw);
 #if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
-        const bool offline = true;
-        if (url!=QUrl("about:blank")) return;
+        const bool offline = url==QUrl("about:blank");
+#ifdef ACS_FORM_CHECKS
+        if (!offline && !AirWavePages::accepts(url)) return;
+#else
+        if (!offline) return;
+#endif
 #else
         const bool offline = false;
         if (!allowed(url)) return;
@@ -573,7 +579,11 @@ class ReportWindow final : public QDialog {
         QJsonObject input = (command=="watch" || command=="refresh" || command=="export") ? tracking : draft;
         input["command"] = command;
         input["previous"] = previous;
-        const auto js = "(" + source.readAll() + "\n)(" + QJsonDocument(input).toJson(QJsonDocument::Compact)
+        auto script=source.readAll();
+#ifdef ACS_FORM_CHECKS
+        if (!offline) script.replace("https://airwave.coxhn.net","https://stations.invalid");
+#endif
+        const auto js = "(" + script + "\n)(" + QJsonDocument(input).toJson(QJsonDocument::Compact)
             + (offline ? ",true)" : ",false)");
         const int current = ++generation;
         const auto callback = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
@@ -834,7 +844,7 @@ class ReportWindow final : public QDialog {
                 CoTaskMemFree(raw);
                 bool accept=allowed(uri);
 #ifdef ACS_FORM_CHECKS
-                accept=uri.scheme()=="blob";
+                accept=uri.scheme()=="blob" || AirWavePages::accepts(uri);
 #endif
                 const auto path=self->files.filePath("report-"+QString::number(self->generation)+".pdf");
                 if (!accept || FAILED(args->put_Handled(TRUE)) ||
@@ -855,7 +865,7 @@ class ReportWindow final : public QDialog {
 #if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
                 allow = url == QUrl("about:blank") || url.scheme() == "data";
 #ifdef ACS_FORM_CHECKS
-                allow = allow || (self && self->mode==Mode::SigningIn &&
+                allow = allow || AirWavePages::accepts(url) || (self && self->mode==Mode::SigningIn &&
                     (url==QUrl("https://stations.invalid/LOGIN") || url==QUrl("https://stations.invalid/index.html")));
 #endif
 #endif
@@ -914,7 +924,7 @@ class ReportWindow final : public QDialog {
                     }
 #ifdef ACS_FORM_CHECKS
                     qInfo("Offline landing status %d, completed %d",code,int(ok));
-                    if (self->navigation==QUrl("https://stations.invalid/index.html") && code==200) {
+                    if (!AirWavePages::enabled() && self->navigation==QUrl("https://stations.invalid/index.html") && code==200) {
                         QTimer::singleShot(0,self,[self]{ self->openHome(true); });
                         return S_OK;
                     }
@@ -945,7 +955,7 @@ class ReportWindow final : public QDialog {
         // Serve only synthetic responses in memory. The first click gets a
         // denial, the second follows a redirect to a simulated landing page.
         auto fixtureResponse=Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-            [attempts=0](ICoreWebView2 *web,ICoreWebView2WebResourceRequestedEventArgs *args) mutable -> HRESULT {
+            [attempts=0,pages=AirWavePages{}](ICoreWebView2 *web,ICoreWebView2WebResourceRequestedEventArgs *args) mutable -> HRESULT {
                 ComPtr<ICoreWebView2Environment> env;
                 ComPtr<ICoreWebView2WebResourceRequest> req;
                 ComPtr<ICoreWebView2WebResourceResponse> res;
@@ -959,13 +969,14 @@ class ReportWindow final : public QDialog {
                 const bool post=url.path()=="/LOGIN" && method=="POST";
                 const bool landed=url.path()=="/index.html" && method=="GET" && attempts==2;
                 if (post) ++attempts;
-                const int code=landed ? 200 : post && attempts==1 ? 403 : post && attempts==2 ? 303 : 400;
-                qInfo("Offline response %d, request %d",code,attempts);
-                const QByteArray html="<html><body>Offline response</body></html>";
+                int code=landed ? 200 : post && attempts==1 ? 403 : post && attempts==2 ? 303 : 400;
+                QByteArray html="<html><body>Offline response</body></html>";
+                QString headers=code==303 ? "Location: https://stations.invalid/index.html" : "Content-Type: text/html";
+                if (!post && attempts==2 && AirWavePages::accepts(url))
+                    pages.serve(method,url.path(),code,html,headers);
                 ComPtr<IStream> payload;
                 payload.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.constData()),UINT(html.size())));
-                const auto headers=code==303 ? L"Location: https://stations.invalid/index.html" : L"Content-Type: text/html";
-                if (FAILED(env->CreateWebResourceResponse(payload.Get(),code,L"Fixture",headers,&res))) return E_FAIL;
+                if (FAILED(env->CreateWebResourceResponse(payload.Get(),code,L"Fixture",headers.toStdWString().c_str(),&res))) return E_FAIL;
                 return args->put_Response(res.Get());
             });
         if (FAILED(browser->AddWebResourceRequestedFilter(L"https://stations.invalid/*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||

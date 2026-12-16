@@ -30,7 +30,7 @@
     const words = document.body.innerText;
     const command = request.command;
     const watching = command === "watch" || command === "refresh" || command === "export";
-    const pdf = button("PDF export");
+    const pdf = single(links.filter(el => /^PDF export$/i.test(name(el))));
     const normalize = s => (s || "").replace(/\s+/g," ").trim();
     const dates = s => Array.from(s.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d\d)\s*(AM|PM)?\s*(PST|PDT)?/gi),
         ([,m,d,y,h,min,period,zone]) => {
@@ -42,11 +42,21 @@
         });
     const recent = stamp => stamp && stamp.utc && stamp.utc >= request.since && stamp.utc <= Date.now()+60000;
     const interval = stamps => stamps.length>=2 && stamps[0].wall===request.start && stamps[1].wall===request.end;
+    // Some date controls reformat the entered 24-hour time on blur. Accept
+    // only a complete, unambiguous representation of the requested midnight.
+    const sameMidnight = (value, expected) => {
+        const match=normalize(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}) (?:0{1,2}:00|12:00 ?AM)$/i);
+        return !!match && match[1].padStart(2,"0")+"/"+match[2].padStart(2,"0")+"/"+match[3]+" 00:00"===expected;
+    };
     if (pdf && /Generated on/i.test(words)) {
         if (!watching) return state("detail");
-        const parts = normalize(words).split(/Generated on/i);
+        const parts = normalize(words).split(/Generated on\s*:?\s*(?=\d{1,2}\/\d{1,2}\/\d{4})/i);
         const title = normalize(request.title);
-        if (!title || parts.length!==2 || !parts[0].includes(title) ||
+        const matchesTitle = s => s === title || s.startsWith(title+" for ");
+        const headings = all("h1,h2,h3,h4,[role=heading]").filter(shown);
+        const titled = headings.some(el=>matchesTitle(text(el))) ||
+            words.split(/\r?\n/).some(line=>matchesTitle(normalize(line)));
+        if (!title || !titled || parts.length!==2 ||
             !interval(dates(parts[0]).slice(-2)) || !recent(dates(parts[1])[0])) return stop("different");
         if (command!=="export") return state("matched");
         // Ask WebView2 to download the official PDF even for an inline link.
@@ -60,7 +70,7 @@
     }
     if (command==="export") return stop("different");
     const preparing = command === "prepare";
-    const generated = /Generated reports\s*:/i.test(words) && /GENERATION TIME/i.test(words);
+    const generated = /Generated reports\s*:/i.test(words) && /Generat(?:ion|ed)\s+Time/i.test(words);
     const definitionsPage = /Report definitions\s*:/i.test(words) && /New Report Definition/i.test(words);
     const form = button("Add and Run") && /Report Definition/i.test(words);
     // The SSID is also the title. Require a fresh Custom run by this operator
@@ -70,14 +80,24 @@
         if (!request.title || !request.start || !request.end || !request.since || !request.ssids?.length)
             return stop("different");
         if (generated) {
-            const header=all("tr").find(r => Array.from(r.cells).some(c=>/^generation time$/i.test(text(c))) &&
-                Array.from(r.cells).some(c=>/^report start$/i.test(text(c))));
+            // AMP lets users reorder columns. Ignore sort indicators, and
+            // require one unambiguous visible table with every matching key.
+            const keys=["generation time","title","type","subject","user","report start","report end"];
+            const heading = c => normalize(text(c).toLowerCase().replace(/[▼▲▴▾↑↓↕]/g," "))
+                .replace(/^generated time$/,"generation time").replace(/^title search$/,"title");
+            const candidates=[];
+            for (const row of all("tr")) {
+                if (row.cells.length<keys.length || !shown(row)) continue;
+                const cols=Array.from(row.cells,heading);
+                if (keys.every(k=>cols.includes(k) && cols.indexOf(k)===cols.lastIndexOf(k)))
+                    candidates.push({row,cols});
+            }
+            const header=single(candidates);
             if (!header) return stop("list");
-            const cols=Array.from(header.cells).map(cell=>text(cell).toLowerCase());
-            const cell=(row,key)=>row.cells[cols.findIndex(c=>c===key || c.startsWith(key+" "))];
+            const cell=(row,key)=>row.cells[header.cols.indexOf(key)];
             const operator = normalize(words).match(/\bLog out\s+(\S+)/i)?.[1];
             if (!operator) return stop("list");
-            const rows = all("tr").filter(row => {
+            const rows = Array.from(header.row.closest("table").rows).filter(row => {
                 if (!shown(row) || text(cell(row,"title"))!==normalize(request.title) ||
                     text(cell(row,"type"))!=="Custom") return false;
                 const owner=text(cell(row,"user"));
@@ -93,7 +113,7 @@
             if (rows.length>1) return stop("different");
             const row=rows[0];
             if (row && recent(dates(text(cell(row,"generation time")))[0])) {
-                const link = single(all("a",row).filter(a => shown(a) && text(a) === normalize(request.title)));
+                const link = single(all("a",cell(row,"title")).filter(a => shown(a) && text(a) === normalize(request.title)));
                 if (!link || !link.href || (!offline && new URL(link.href).origin !== location.origin))
                     return stop("different");
                 link.click();
@@ -317,7 +337,8 @@
     const start = field(/^Report Start$/i,input), end = field(/^Report End$/i,input);
     for (const [key,el] of [["title",title],["start",start],["end",end]]) {
         if (!el || !shown(el) || el.readOnly || el.matches(":disabled") || el.form !== title.form ||
-            (command === "submit" && el.value !== request[key])) issues.add(key);
+            (command === "submit" && (key === "title" ? el.value !== request.title :
+                !sameMidnight(el.value, request[key])))) issues.add(key);
     }
     if (start === end || start === title || end === title) {
         issues.add("start");
@@ -334,7 +355,8 @@
     if (!restrictions) return stop("filterSection");
     const usage = elements.find(el => before(restrictions,el) && el.textContent.length < 100 &&
         /^Usage by SSID\s*:?$/i.test(text(el)) && shown(el) &&
-        !el.closest("label")?.control?.matches("input[type=checkbox]") && !el.querySelector("input"));
+        !el.closest("label")?.control?.matches("input[type=checkbox]") && !el.querySelector("input") &&
+        !el.previousElementSibling?.matches("input[type=checkbox]"));
     const inSection = el => before(restrictions,el) && (!usage || before(el,usage)) && shown(el);
     const headings = labels.filter(el => inSection(el) && ssidLabel.test(clean(text(el))));
     const controls = all("select,input[type=radio]").filter(inSection);

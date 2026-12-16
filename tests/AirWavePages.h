@@ -1,0 +1,82 @@
+#pragma once
+
+// Included only in the WebView2 checks, with an intercepted .invalid origin.
+// Keep form posts, redirects and the attachment on separate navigations.
+struct AirWavePages {
+    static bool enabled() {
+        return QCoreApplication::arguments().contains("--paged-report");
+    }
+    static bool accepts(const QUrl &url) {
+        return enabled() && url.scheme()=="https" && url.host()=="stations.invalid" &&
+            url.port()==-1 && url.userInfo().isEmpty();
+    }
+    bool single=QCoreApplication::arguments().contains("--single-report");
+    QTimeZone zone{"America/Los_Angeles"};
+    QDate today=QDateTime::currentDateTimeUtc().toTimeZone(zone).date();
+    int submissions=0, reads=0, details=0, downloads=0;
+
+    void serve(const QString &method,const QString &path,int &code,QByteArray &data,QString &headers) {
+        const auto now=QDateTime::currentDateTimeUtc().toTimeZone(zone);
+        auto midnight=[&](QDate day) {
+            const auto dt=day.startOfDay(zone);
+            return day.toString("M/d/yyyy").toUtf8()+" 12:00 AM "+(dt.isDaylightTime()?"PDT":"PST");
+        };
+        const auto start=midnight(today.addDays(-1)), end=midnight(today);
+        const QByteArray stamp=now.toString("M/d/yyyy h:mm AP").toUtf8()+(now.isDaylightTime()?" PDT":" PST");
+        const QByteArray title=single ? "Group A" : "Group A, Second &amp; third";
+        const QByteArray subject=single ? "SSID Group A" : "(Multiple...)";
+        code=200;
+        headers="Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store";
+        data="<!doctype html><body><header>Log out operator</header><nav>Reports "
+             "<a href='/reports_list'>Generated</a><a href='/definitions'>Definitions</a></nav>";
+        if (method=="POST" && path=="/run" && ++submissions==1) {
+            code=303;
+            headers="Location: https://stations.invalid/reports_list\r\nCache-Control: no-store";
+            data.clear();
+        } else if (method!="GET") {
+            code=400;
+        } else if (path=="/index.html") {
+            data+="Home";
+        } else if (path=="/definitions") {
+            data+="<a href='/new'>Add</a> New Report Definition<h2>Report definitions:</h2>";
+        } else if (path=="/new") {
+            QFile file(":/airwave/AirWaveDefinition.html");
+            if (!file.open(QIODevice::ReadOnly)) { code=500; return; }
+            data=file.readAll().replace("/*NETWORKS*/",single?"A":"A,B")
+                .replace("/*TIME*/",single?" 12:00 AM":" 00:00")
+                .replace("/*TITLE*/",single?"Group A":"Group A, Second & third")
+                .replace("/*START*/",today.addDays(-1).toString("MM/dd/yyyy").toUtf8())
+                .replace("/*END*/",today.toString("MM/dd/yyyy").toUtf8());
+        } else if (path=="/reports_list" && submissions==1) {
+            ++reads;
+            data+="<h3>Generated reports:</h3><table><tr><th>Generation Time &#9660;</th>"
+                "<th>Title<br><input placeholder='Search'></th><th>Type</th><th>Subject</th><th>User</th>"
+                "<th>Report Start</th><th>Report End</th></tr>";
+            auto row=[&](QByteArray time,QByteArray link,QByteArray user) {
+                data+="<tr><td>"+time+"</td><td>"+link+"</td><td>Custom</td><td>"+subject+
+                    "</td><td>"+user+"</td><td>"+start+"</td><td>"+end+"</td></tr>";
+            };
+            const QByteArray wrong="<a href='/wrong'>"+title+"</a>";
+            row(stamp,wrong,"other");
+            row("01/01/2020 12:00 AM PST",wrong,"operator");
+            if (reads==1) row("Pending",title,"operator");
+            else row(stamp,"<a href='/detail'>"+title+"</a>","operator");
+            data+="</table>";
+            if (single) data.replace("Generation Time &#9660;","Generated Time");
+        } else if (path=="/detail" && reads>=2 && ++details==1) {
+            data+="<h2>"+title+" for "+subject+"</h2>"+start+" to "+end+
+                "<br>Generated on "+stamp+"<br><a href='/pdf' target='_blank'>PDF export</a>";
+        } else if (path=="/pdf" && details==1 && submissions==1 && ++downloads==1) {
+            headers="Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf";
+            data.clear();
+            QBuffer buffer(&data);
+            buffer.open(QIODevice::WriteOnly);
+            QPdfWriter writer(&buffer);
+            QPainter painter(&writer);
+            painter.drawText(100,500,"Offline attachment");
+        } else {
+            code=404;
+        }
+        if (path!="/favicon.ico") qInfo()<<"Fixture"<<method<<path<<code;
+    }
+};

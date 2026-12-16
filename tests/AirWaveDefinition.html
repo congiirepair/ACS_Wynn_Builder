@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Offline report definition</title>
+<nav>Reports <a href="/reports_list">Generated</a> Definitions</nav>
+<form action="/run" method="post">
+<h3>Report Definition</h3>
+<table>
+<tr><th>Title:</th><td><input name="title" placeholder="Enter a Value"></td></tr>
+<tr><th>Type:</th><td><select><option>Custom</option></select></td></tr>
+</table>
+<h3>Custom Options</h3>
+<table>
+<thead><tr><th>Available Options</th><th>Selected Options</th></tr></thead>
+<tbody><tr><td style="width:380px"><strong>Network Usage</strong>
+<div>Usage</div><div ondblclick="add(this)">Client Count</div>
+<div>Usage and Client Count by Folder</div><div ondblclick="add(this)">Usage by SSID</div>
+<div>Total Usage</div><div>Total Usage By Folder</div></td>
+<td><div id="selected" style="width:400px;height:240px"></div></td></tr></tbody>
+</table>
+<h3>Report Restrictions</h3>
+<table>
+<tr><td>Group:</td><td><select><option>-- All Groups --</option><option>Selected</option></select></td></tr>
+<tr><td>SSID:</td><td><select name="scope" onchange="setTimeout(()=>document.querySelector('#choices').hidden=false,750)">
+<option value="all">Use all SSIDs</option><option value="selected">Use selected SSIDs</option></select></td></tr>
+<tr id="choices" hidden><td></td><td>
+<input type="checkbox" id="master" onclick="this.form.dataset.bulk='yes'"><label for="master">Select All</label><br>
+<input type="checkbox" name="network" value="A">Group A<br>
+<input type="checkbox" name="network" value="AA">Group AA<br>
+<input type="checkbox" name="network" value="B"><span>Second &amp; third</span>
+</td></tr>
+<tr><td>Usage by SSID:</td><td>
+<label><input name="column" type="checkbox" value="interval" checked>Interval</label>
+<label><input name="column" type="checkbox" value="name" checked>SSID</label>
+<label><input name="column" type="checkbox" value="maximum" checked>Max Clients</label></td></tr>
+<tr><td>Report Start:</td><td><input type="hidden"><input type="text" name="start"></td></tr>
+<tr><td>Report End:</td><td><input type="text" name="end"></td></tr>
+<tr><td colspan="2">Scheduling Options</td></tr>
+<tr><td>Schedule:</td><td><input type=radio name=schedule value=1>Yes <input type=radio name=schedule value=0 checked>No</td></tr>
+<tr><td>Generated Report Visibility:</td><td><select><option>By Role</option></select></td></tr>
+<tr><td>Email Report:</td><td><input type=radio name=email value=1>Yes <input type=radio name=email value=0 checked>No</td></tr>
+<tr><td>Export Report:</td><td><input type=radio name=export value=1>Yes <input type=radio name=export value=0 checked>No</td></tr>
+</table>
+<input type=submit name=action value="Add and Run">
+<button>Run Now</button><button>Add</button><button>Cancel</button>
+</form>
+<script>
+if ("/*NETWORKS*/"==="A") {
+    for (const field of document.querySelectorAll("input[type=text]"))
+        field.onchange=()=>{ field.value=field.value.replace(" 00:00"," 12:00 AM"); };
+}
+function add(item) {
+    const widget=document.createElement("div");
+    widget.textContent="Network Usage: "+item.textContent;
+    document.getElementById("selected").appendChild(widget);
+}
+document.querySelector("form").onsubmit=function(event) {
+    const fields=new FormData(this);
+    const widgets=[...document.querySelectorAll("#selected div")].map(el=>el.textContent);
+    if (event.submitter.value!=="Add and Run" || this.dataset.bulk || fields.get("scope")!=="selected" ||
+        widgets.join("|")!=="Network Usage: Client Count|Network Usage: Usage by SSID" ||
+        fields.getAll("column").join(",")!=="interval,name,maximum" ||
+        fields.getAll("network").join(",")!=="/*NETWORKS*/" ||
+        fields.get("title")!=="/*TITLE*/" || fields.get("start")!=="/*START*/"+"/*TIME*/" ||
+        fields.get("end")!=="/*END*/"+"/*TIME*/" ||
+        ["email","schedule","export"].some(key=>fields.get(key)!=="0")) event.preventDefault();
+};
+</script>

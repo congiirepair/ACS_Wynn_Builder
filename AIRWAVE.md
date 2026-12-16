@@ -10,6 +10,8 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 4. Click **Generate Report** once. The app rechecks **Client Count**, **Usage by SSID**, the SSID filter, selected networks and dates. It checks that scheduling, email and automatic export are off before using AirWave's **Add and Run**, which saves a report definition on the server.
 5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. If the session is interrupted or the result is ambiguous, check the AirWave Generated list before trying again. Closing the window does not cancel an already submitted report.
 
+The [AirWave 8.2.15.2 report API](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/API%20Guide/API%20Guide.htm) retrieves XML for the most recent run of a saved definition. The app uses the hidden web session for a new definition and the official PDF export. It refreshes [Generated reports](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/AWUserGuide/Chapter8_Reports/Viewing_Generated_Report.htm) with GET requests while the report is pending. It never retries Add and Run. The list must show the generation time, title, type, subject, user, report start and report end. These columns can be reordered.
+
 ## Widget selection
 
 The app opens Network Usage and checks Selected Options after each [AirWave widget selection](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/AWUserGuide/Chapter8_Reports/Defining_Reports.htm). It tries a double-click first and falls back to dragging the missing item within the hidden report view. It checks both widgets again before submission. Unexpected, missing or duplicate widgets stop the run.
@@ -36,4 +38,13 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-The offline fixture uses synthetic credentials and in-memory WebView2 responses. Run the browser check twice, adding `--single-report` the second time. The combined case uses a collapsed tree, delayed updates and a drag requiring browser input. The single case uses independent columns with one preselected widget. Both test sign-in denial and recovery, calendar dates, an older report with the same title and PDF preview. The screenshots establish labels and workflow only. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
+Run all four browser checks. Each uses synthetic credentials and WebView2 responses served from memory.
+
+| Arguments to TowersChecks | Coverage |
+| --- | --- |
+| `--airwave-smoke` | Combined SSIDs, collapsed tree, delayed widget updates, mouse drag and PDF preview |
+| `--airwave-smoke --single-report` | Independent columns, preselected widget, radio filter and PDF preview |
+| `--airwave-smoke --paged-report` | Separate pages, combined SSIDs, form POST, redirect, sorted pending list, refresh, detail and PDF attachment |
+| `--airwave-smoke --paged-report --single-report` | Same separate pages with a single SSID, reformatted midnight and alternate generation heading |
+
+The paged checks use the reserved `stations.invalid` host in the checks build only. They reject a duplicate submission, a second export, a stale result and another user's result. Verify the live workflow on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
