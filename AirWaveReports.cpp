@@ -301,8 +301,12 @@ class ReportWindow final : public QDialog {
             {"widgetChanged","W12 · The selected report widgets changed. Nothing was submitted."},
             {"custom","Couldn’t open a blank Custom report."},
             {"existing","AirWave returned a saved definition. It was left unchanged."},
-            {"filter","Couldn’t set the SSID filter."},
-            {"ssids","Couldn’t verify the Stations SSID list."},
+            {"filterSection","F1 · Couldn’t find Report Restrictions."},
+            {"filterOption","F2 · Couldn’t find Use selected SSIDs in Report Restrictions."},
+            {"filterAmbiguous","F3 · Found multiple SSID filters in Report Restrictions."},
+            {"filterDisabled","F4 · Use selected SSIDs is unavailable for this report."},
+            {"filterChanged","F5 · The SSID filter changed. Nothing was submitted."},
+            {"ssids","F6 · Couldn’t verify the Stations SSID list."},
             {"changed","The selection or dates changed. Nothing was submitted."},
             {"delivery","Couldn’t verify scheduling, email and export were off. Nothing was submitted."},
             {"dates","Couldn’t verify the report dates."},
@@ -429,7 +433,7 @@ class ReportWindow final : public QDialog {
                 return later("prepare",500);
             }
             if (page=="loading" || (page=="manual" &&
-                (reason=="custom" || reason=="filter" || reason=="ssids" || reason=="dates" ||
+                (reason=="custom" || reason.startsWith("filter") || reason=="ssids" || reason=="dates" ||
                  reason.startsWith("widget") || reason.startsWith("drop")))) {
                 if (elapsed.elapsed()<18000) return later("prepare",500);
             }

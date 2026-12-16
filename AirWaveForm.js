@@ -288,7 +288,8 @@
         return state("drag",{step:moved,x:from.clientX,y:from.clientY,tx:to.clientX,ty:to.clientY});
     }
     const ssidLabel = /^(?:Filter by |Limit to |Restrict to )?SSIDs?(?: Filter| Restriction)?$/i;
-    const choice = value => clean(value).replace(/^[- ]+|[- ]+$/g,"").replace(/ SSIDs?$/i,"").toLowerCase();
+    const selectedChoice = value => /^(?:use )?selected(?: ssids?)?$/i.test(
+        clean(normalize(value)).replace(/^[- ]+|[- ]+$/g,""));
     const caption = el => {
         const label = el.labels?.[0];
         if (label) return label.textContent.trim();
@@ -300,33 +301,45 @@
     const notify = el => {
         for (const event of ["input","change"]) el.dispatchEvent(new Event(event,{bubbles:true}));
     };
-    const filter = field(ssidLabel,"select");
-    let filterRow;
-    if (filter) {
-        filterRow = filter.closest("tr,fieldset") || filter.parentElement;
-        const option = single(Array.from(filter.options).filter(o => choice(text(o)) === "selected"));
-        if (!option || option.disabled || filter.disabled) return stop("filter");
-        if (!option.selected) {
-            if (!preparing || request.previous === "filter") return stop("filter");
-            option.selected = true;
-            notify(filter);
-            return state("advance",{step:"filter"});
-        }
-    } else {
-        const radio = single(all("input[type=radio]").filter(el => shown(el) &&
-            choice(caption(el)) === "selected" &&
-            /ssid/i.test(el.name + " " + text(el.closest("tr,fieldset")?.firstElementChild))));
-        if (!radio || radio.disabled) return stop("filter");
-        filterRow = radio.closest("tr,fieldset") || radio.parentElement;
-        if (!radio.checked) {
-            if (!preparing || request.previous === "filter") return stop("filter");
-            return follow(radio,"filter");
+    // AMP places SSID: Use selected SSIDs under Report Restrictions.
+    // Keep report columns and other "Selected" restrictions out of this match.
+    if (!restrictions) return stop("filterSection");
+    const usage = labels.find(el => before(restrictions,el) && /^Usage by SSID\s*:$/i.test(text(el)) &&
+        !el.closest("label")?.control?.matches("input[type=checkbox]") && !el.querySelector("input"));
+    const inSection = el => before(restrictions,el) && (!usage || before(el,usage)) && shown(el);
+    const headings = labels.filter(el => inSection(el) && ssidLabel.test(clean(text(el))));
+    const controls = all("select,input[type=radio]").filter(inSection);
+    const associated = el => headings.some(label => {
+        if (label.control) return label.control === el;
+        const row = label.closest("tr,fieldset") || label.parentElement;
+        return !row.matches("form,body") && row.contains(el) && before(label,el);
+    });
+    const choices = [];
+    for (const el of controls) {
+        const radio = el.matches("input");
+        const options = radio ? [el] : Array.from(el.options);
+        for (const option of options) {
+            const wording = radio ? caption(el) : text(option);
+            if (!selectedChoice(wording)) continue;
+            if (associated(el) || /(?:^|[^a-z])ssids?(?:[^a-z]|$)/i.test(el.name+" "+el.id) ||
+                /\bssids?\b/i.test(wording)) choices.push({el,option,radio});
         }
     }
+    if (!choices.length) return stop("filterOption");
+    if (choices.length !== 1) return stop("filterAmbiguous");
+    const {el:filter,option,radio} = choices[0];
+    if (filter.form !== title.form || filter.matches(":disabled") || option.matches(":disabled") ||
+        filter.multiple) return stop("filterDisabled");
+    if (!(radio ? filter.checked : option.selected)) {
+        if (!preparing || request.previous === "filter") return stop("filterChanged");
+        if (radio) return follow(filter,"filter");
+        option.selected = true;
+        notify(filter);
+        return state("advance",{step:"filter"});
+    }
 
-    const usage = labels.find(el => text(el) === "Usage by SSID:" && !box.contains(el));
-    if (!usage || !before(filterRow,usage)) return stop("ssids");
-    const boxes = all("input[type=checkbox]").filter(el => before(filterRow,el) && before(el,usage));
+    if (!usage) return stop("ssids");
+    const boxes = all("input[type=checkbox]").filter(el => before(filter,el) && before(el,usage));
     const ssids = boxes.map(caption);
     if (!ssids.length || boxes.some(el => el.disabled || !shown(el)) ||
         new Set(ssids).size !== ssids.length || ssids.some(s => !s || /^(?:select all|all ssids)$/i.test(s)))

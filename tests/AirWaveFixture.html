@@ -20,8 +20,9 @@
 </tr></table>
 <h3>Report Restrictions</h3>
 <table>
-<tr><td>Filter by SSID:</td><td>
-<select id="filter" onchange="document.querySelector('#choices').hidden=false"><option>All</option><option>Selected</option></select>
+<tr><td>Group:</td><td><select id="groups"><option>All</option><option>Selected</option></select></td></tr>
+<tr><td>SSID:</td><td>
+<select id="filter" onchange="document.querySelector('#choices').hidden=false"><option value="all">Use all SSIDs</option><option value="selected">Use selected SSIDs</option></select>
 <div hidden id="choices"><label><input type=checkbox>Group A</label>
 <label><input type=checkbox>Group AA</label><label><input type=checkbox>Second &amp; third</label></div>
 </td></tr>
@@ -51,6 +52,10 @@ const singleReport=/*SINGLE_REPORT*/false;
 function openCustom() {
     root.innerHTML=custom.innerHTML;
     if (singleReport) {
+        root.querySelector("#filter").outerHTML=`
+          <table><tr><td><label><input type=radio name=restriction checked>Use all SSIDs</label></td>
+          <td><input id="filter" type=radio name=restriction onchange="document.querySelector('#choices').hidden=false">
+          <label for="filter">Use selected SSIDs</label></td></tr></table>`;
         // Two independent columns, with a widget already selected.
         root.querySelector("table").outerHTML=`
         <div style="display:flex;gap:10px">
@@ -128,7 +133,9 @@ function check() {
     const selection = [...document.querySelectorAll("#choices input")].map(e=>e.checked);
     const value = id => document.getElementById(id).value;
     const one=singleReport && root.querySelector(".choice");
-    if (JSON.stringify(selection)!==(one ? "[true,false,false]" : "[true,false,true]") || value("filter")!=="Selected" ||
+    const filter=root.querySelector("#filter");
+    const limited=filter?.matches("select") ? filter.value==="selected" : filter?.checked;
+    if (JSON.stringify(selection)!==(one ? "[true,false,false]" : "[true,false,true]") || !limited || value("groups")!=="All" ||
         !document.querySelector("#column").checked || value("title")!==(one ? "Group A" : "Group A, Second & third") ||
         !value("start").endsWith(" 00:00") || value("start")===value("end")) {
         document.querySelector("#title").value = "Invalid combination";
@@ -168,7 +175,22 @@ try {
     other.textContent="Network Usage: Total Usage";
     verify(run("prepare").reason==="widgetContents");
     other.remove();
-    document.getElementById("filter").outerHTML='<label><input type=radio name=ssid checked>All</label><label><input type=radio name=ssid onchange="document.getElementById(&quot;choices&quot;).hidden=false">Selected</label>';
+    const filter=root.querySelector("#filter"), option=filter.options[1];
+    option.textContent="Use selected devices";
+    verify(run("prepare").reason==="filterOption" && filter.value==="all");
+    option.textContent="Use selected SSIDs";
+    option.disabled=true;
+    verify(run("prepare").reason==="filterDisabled" && filter.value==="all");
+    option.disabled=false;
+    filter.append(option.cloneNode(true));
+    verify(run("prepare").reason==="filterAmbiguous" && filter.value==="all");
+    filter.lastElementChild.remove();
+    verify(run("prepare").step==="filter" && filter.value==="selected" && run("prepare").page==="choose");
+    filter.value="all";
+    verify(run("prepare",{previous:"filter"}).reason==="filterChanged");
+    option.textContent="Selected";
+    verify(run("prepare").step==="filter" && filter.value==="selected");
+    filter.outerHTML='<label><input type=radio name=ssid checked>All</label><label><input id=filter type=radio name=ssid onchange="document.getElementById(&quot;choices&quot;).hidden=false">Selected</label>';
     verify(run("prepare").step==="filter" && run("prepare").page==="choose");
     const values={title:"Example",start:"12/15/2026 00:00",end:"12/16/2026 00:00"};
     verify(run("fill",{...values,ssids:[]}).reason==="changed");
@@ -176,6 +198,9 @@ try {
     verify(!document.querySelector("#choices input:checked"));
     const request={...values,title:"Group A, Second & third",ssids:["Group A","Second & third"]};
     verify(run("fill",request).step==="verify");
+    root.querySelector("[name=ssid]").checked=true;
+    verify(run("submit",request).reason==="filterChanged" && submitted===0);
+    root.querySelector("#filter").checked=true;
     verify(run("submit",{...request,end:values.start}).reason==="changed");
     root.querySelector("[name=email]").checked=false;
     verify(run("submit",request).reason==="delivery" && submitted===0);

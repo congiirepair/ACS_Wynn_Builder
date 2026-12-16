@@ -5,9 +5,9 @@ The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebVi
 ## Technician workflow
 
 1. Connect to the company VPN and choose **Aruba → Stations Casinos → AirWave Reports**. Use your AirWave credentials in the app's sign-in form.
-2. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
+2. The app selects **Report Restrictions → SSID → Use selected SSIDs**. Search for and check the SSID. The selected name becomes the report title. Choose several SSIDs for one combined report titled with their names separated by commas.
 3. Use the calendars to select the start and end dates. Both boundaries are midnight Pacific. December 15 to December 16 covers December 15. The shortcuts select the previous 1, 7 or 30 complete days.
-4. Click **Generate Report** once. The app prepares **Client Count** and **Usage by SSID**, verifies the selected networks and dates, and checks that scheduling, email and automatic export are off. It then uses AirWave's **Add and Run**, which saves a report definition on the server.
+4. Click **Generate Report** once. The app rechecks **Client Count**, **Usage by SSID**, the SSID filter, selected networks and dates. It checks that scheduling, email and automatic export are off before using AirWave's **Add and Run**, which saves a report definition on the server.
 5. The app waits up to five minutes for a matching run and requests its official PDF. Use **Save PDF** to keep a copy or **New report** to start again. If the session is interrupted or the result is ambiguous, check the AirWave Generated list before trying again. Closing the window does not cancel an already submitted report.
 
 ## Widget selection
