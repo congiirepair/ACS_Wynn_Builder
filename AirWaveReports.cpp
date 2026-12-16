@@ -32,6 +32,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <qt_windows.h>
+#include <shlwapi.h>
 #include <wrl.h>
 #include <WebView2.h>
 
@@ -39,6 +40,10 @@ namespace AirWave {
 namespace {
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+
+QUrl stationsHome() {
+    return QUrl("https://" + QString::fromLatin1(stationsHost) + "/");
+}
 
 // SHA-256 of the exact DER leaf supplied for Stations. This does not confer
 // trust on its public key, issuer, or any other certificates it signs.
@@ -290,7 +295,11 @@ class ReportWindow final : public QDialog {
             {"changed","The selection or dates changed. Nothing was submitted."},
             {"delivery","Couldn’t verify scheduling, email and export were off. Nothing was submitted."},
             {"dates","Couldn’t verify the report dates."},
-            {"signin","Couldn’t verify the Stations sign-in form."}
+            {"signin","Couldn’t start the Stations sign-in request."},
+            {"challenge","AirWave requires an additional sign-in step that the app can’t complete."},
+            {"access","AirWave denied sign-in or access. Check your account before trying again."},
+            {"server","The Stations sign-in service is unavailable."},
+            {"landing","AirWave didn’t open the Reports menu after sign-in."}
         };
         if (pending) {
             status->setText(QString("Couldn’t confirm the PDF for “%1”. Check Generated before submitting again.").arg(reportTitle));
@@ -302,7 +311,6 @@ class ReportWindow final : public QDialog {
     void handleResult(const QJsonObject &result) {
         const auto page = result["page"].toString();
         const auto reason = result["reason"].toString();
-        if (page=="signingIn") return later("inspect",1000);
         if (page=="login") {
             if (mode==Mode::Track) return manual("session");
             const bool failed=mode==Mode::SigningIn;
@@ -311,7 +319,7 @@ class ReportWindow final : public QDialog {
             draft={};
             hidePages();
             login->show();
-            status->setText(failed ? "Sign-in didn’t complete. Check your credentials." : "Stations Casinos");
+            status->setText(failed ? "AirWave returned to sign-in. Check your account before trying again." : "Stations Casinos");
             (username->text().isEmpty() ? username : password)->setFocus();
             return;
         }
@@ -336,7 +344,16 @@ class ReportWindow final : public QDialog {
             return;
         }
         if (mode==Mode::SignIn || mode==Mode::SigningIn) {
+            // A successful gateway response can be empty instead of redirecting.
+            // Only follow it with a single GET in the same private session.
+            if (mode==Mode::SigningIn && page=="loading" && navigation.path()=="/LOGIN" && steps==0) {
+                ++steps;
+                const auto dest=stationsHome().resolved(QUrl("/index.html")).toString().toStdWString();
+                if (FAILED(browser->Navigate(dest.c_str()))) manual("landing");
+                return;
+            }
             if (page=="loading" && ++steps<=30) return later("inspect",500);
+            if (page=="loading") return manual("landing");
             if (page=="home" || page=="definitions" || page=="form" || page=="generated")
                 return beginReport();
         }
@@ -391,6 +408,58 @@ class ReportWindow final : public QDialog {
         }
         manual(reason);
     }
+    // Use the AirWave 8.2.15.2 authentication gateway. No credentials enter
+    // the script, URL, report draft, settings, logs or a retry callback.
+    void signIn() {
+        LPWSTR raw=nullptr;
+        if (FAILED(browser->get_Source(&raw))) return manual("signin");
+        const QUrl source(QString::fromWCharArray(raw),QUrl::StrictMode);
+        CoTaskMemFree(raw);
+#if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
+        const QUrl endpoint("https://stations.invalid/LOGIN");
+        if (source!=QUrl("about:blank")) return manual("signin");
+#else
+        const auto endpoint=stationsHome().resolved(QUrl("/LOGIN"));
+        if (!allowed(source) || !allowed(endpoint) || certificateBlocked) return manual("signin");
+#endif
+        ComPtr<ICoreWebView2Environment> environment;
+        ComPtr<ICoreWebView2Environment2> requests;
+        if (FAILED(browser->get_Environment(&environment)) || FAILED(environment.As(&requests)))
+            return manual("signin");
+        QByteArray body="destination=%2Findex.html&credential_0=";
+        body+=QUrl::toPercentEncoding(username->text().trimmed());
+        body+="&credential_1=";
+        body+=QUrl::toPercentEncoding(password->text());
+        password->clear();
+        ComPtr<IStream> stream;
+        stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(body.constData()),UINT(body.size())));
+        SecureZeroMemory(body.data(),size_t(body.size()));
+        ComPtr<ICoreWebView2WebResourceRequest> request;
+        if (!stream || FAILED(requests->CreateWebResourceRequest(
+            endpoint.toString(QUrl::FullyEncoded).toStdWString().c_str(),L"POST",stream.Get(),
+            L"Content-Type: application/x-www-form-urlencoded\r\nCache-Control: no-store",&request)))
+            return manual("signin");
+        mode=Mode::SigningIn;
+        steps=0;
+        elapsed.start();
+        busy("Signing in…");
+#ifdef ACS_FORM_CHECKS
+        // Only the synthetic request can reach the in-memory test handler.
+        ComPtr<IStream> posted;
+        char bytes[256]{};
+        ULONG count=0;
+        if (FAILED(request->get_Content(&posted)) || !posted ||
+            FAILED(posted->Read(bytes,sizeof bytes,&count)) ||
+            QByteArray(bytes,count)!="destination=%2Findex.html&credential_0=operator%2B1&credential_1=offline%20%26%2B%3D%2F%25%C3%A9")
+            return manual("signin");
+        if (FAILED(posted->Seek({},STREAM_SEEK_SET,nullptr)) ||
+            FAILED(browser->NavigateWithWebResourceRequest(request.Get()))) manual("signin");
+#elif defined(ACS_QA_BUILD)
+        manual("signin");
+#else
+        if (FAILED(browser->NavigateWithWebResourceRequest(request.Get()))) manual("signin");
+#endif
+    }
     void run(const QString &command) {
         if (!browser || blocked) return;
         LPWSTR raw=nullptr;
@@ -407,11 +476,6 @@ class ReportWindow final : public QDialog {
         QFile source(":/airwave/AirWaveForm.js");
         if (!source.open(QIODevice::ReadOnly)) return manual({});
         QJsonObject input = (command=="watch" || command=="refresh" || command=="export") ? tracking : draft;
-        if (command=="signin") {
-            input["user"]=username->text().trimmed();
-            input["secret"]=password->text();
-            password->clear();
-        }
         input["command"] = command;
         input["previous"] = previous;
         const auto js = "(" + source.readAll() + "\n)(" + QJsonDocument(input).toJson(QJsonDocument::Compact)
@@ -543,7 +607,7 @@ class ReportWindow final : public QDialog {
         status->setText("Navigation stopped. Only the Stations AirWave site is enabled.");
         retry->show();
     }
-    void openHome() {
+    void openHome([[maybe_unused]] bool fixtureSignedIn=false) {
         resetActions();
         certificateBlocked=false;
         exporting=false;
@@ -571,12 +635,13 @@ class ReportWindow final : public QDialog {
             painter.drawText(100,500,"Offline report");
         }
         const auto html=QString::fromUtf8(fixture.readAll().replace("/*FORM_SCRIPT*/",script.readAll())
+            .replace("/*SIGNED_IN*/false",fixtureSignedIn ? "true" : "false")
             .replace("/*PDF_DATA*/",pdfData.toBase64())).toStdWString();
         const HRESULT result=browser->NavigateToString(html.c_str());
 #elif defined(ACS_QA_BUILD)
         const HRESULT result = browser->NavigateToString(L"<title>Offline</title><p>Offline browser check</p>");
 #else
-        const QUrl home("https://" + QString::fromLatin1(stationsHost) + "/");
+        const QUrl home=stationsHome();
         const HRESULT result = browser->Navigate(home.toString().toStdWString().c_str());
 #endif
         if (FAILED(result)) connectionError();
@@ -693,6 +758,10 @@ class ReportWindow final : public QDialog {
                 bool allow = allowed(url);
 #if defined(ACS_FORM_CHECKS) || defined(ACS_QA_BUILD)
                 allow = url == QUrl("about:blank") || url.scheme() == "data";
+#ifdef ACS_FORM_CHECKS
+                allow = allow || (self && self->mode==Mode::SigningIn &&
+                    (url==QUrl("https://stations.invalid/LOGIN") || url==QUrl("https://stations.invalid/index.html")));
+#endif
 #endif
                 if (self && self->mode==Mode::Preview) {
                     if (self->preview.isEmpty() || url!=self->preview) args->put_Cancel(TRUE);
@@ -737,6 +806,24 @@ class ReportWindow final : public QDialog {
                     if (local) self->showPreview(ok);
                     return S_OK;
                 }
+                // WebView2 can mark an HTTP denial as an unsuccessful navigation.
+                if (self->mode==Mode::SigningIn) {
+                    ComPtr<ICoreWebView2NavigationCompletedEventArgs2> response;
+                    int code=0;
+                    if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&response))) &&
+                        SUCCEEDED(response->get_HttpStatusCode(&code)) && code>=400) {
+                        self->manual(code==401 || code==403 ? "access" : "server");
+                        self->status->setText(self->status->text()+QString(" (HTTP %1)").arg(code));
+                        return S_OK;
+                    }
+#ifdef ACS_FORM_CHECKS
+                    qInfo("Offline landing status %d, completed %d",code,int(ok));
+                    if (self->navigation==QUrl("https://stations.invalid/index.html") && code==200) {
+                        QTimer::singleShot(0,self,[self]{ self->openHome(true); });
+                        return S_OK;
+                    }
+#endif
+                }
                 if (ok) {
                     self->run(self->mode==Mode::Track ? "watch" :
                               self->mode==Mode::Prepare ? "prepare" : "inspect");
@@ -759,6 +846,34 @@ class ReportWindow final : public QDialog {
         fit();
         controller->put_IsVisible(FALSE);
 #ifdef ACS_FORM_CHECKS
+        // Serve only synthetic responses in memory. The first click gets a
+        // denial, the second follows a redirect to a simulated landing page.
+        auto fixtureResponse=Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [attempts=0](ICoreWebView2 *web,ICoreWebView2WebResourceRequestedEventArgs *args) mutable -> HRESULT {
+                ComPtr<ICoreWebView2Environment> env;
+                ComPtr<ICoreWebView2WebResourceRequest> req;
+                ComPtr<ICoreWebView2WebResourceResponse> res;
+                LPWSTR raw=nullptr;
+                ComPtr<ICoreWebView2_2> current;
+                if (FAILED(web->QueryInterface(IID_PPV_ARGS(&current))) || FAILED(current->get_Environment(&env)) ||
+                    FAILED(args->get_Request(&req)) || FAILED(req->get_Method(&raw))) return E_FAIL;
+                const QString method=QString::fromWCharArray(raw);
+                CoTaskMemFree(raw);
+                const QUrl url=requestUrl(req.Get());
+                const bool post=url.path()=="/LOGIN" && method=="POST";
+                const bool landed=url.path()=="/index.html" && method=="GET" && attempts==2;
+                if (post) ++attempts;
+                const int code=landed ? 200 : post && attempts==1 ? 403 : post && attempts==2 ? 303 : 400;
+                qInfo("Offline response %d, request %d",code,attempts);
+                const QByteArray html="<html><body>Offline response</body></html>";
+                ComPtr<IStream> payload;
+                payload.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.constData()),UINT(html.size())));
+                const auto headers=code==303 ? L"Location: https://stations.invalid/index.html" : L"Content-Type: text/html";
+                if (FAILED(env->CreateWebResourceResponse(payload.Get(),code,L"Fixture",headers,&res))) return E_FAIL;
+                return args->put_Response(res.Get());
+            });
+        if (FAILED(browser->AddWebResourceRequestedFilter(L"https://stations.invalid/*",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||
+            FAILED(browser->add_WebResourceRequested(fixtureResponse.Get(),&token))) return false;
         const QUrl stations("https://airwave.coxhn.net/");
         const auto invalid=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID;
         const auto mismatch=COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT;
@@ -888,11 +1003,7 @@ public:
                 status->setText("Enter your AirWave username and password.");
                 return;
             }
-            mode=Mode::SigningIn;
-            steps=0;
-            elapsed.start();
-            run("signin");
-            if (mode==Mode::SigningIn) busy("Signing in…");
+            signIn();
         });
         host = new QWidget(this);
         host->setObjectName("reportPreview");

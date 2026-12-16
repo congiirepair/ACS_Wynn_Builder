@@ -1,6 +1,6 @@
 # Stations AirWave reports
 
-The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebView2 session separate from controller deployments. Only the downloaded PDF is shown in the embedded viewer. The app sends credentials to the Stations sign-in form once per sign-in click and clears its password field. It does not save passwords. Closing Reports closes the session and removes the temporary report directory.
+The optional Windows build runs Stations AMP 8.2.15.2 in a hidden, private WebView2 session separate from controller deployments. Only the downloaded PDF is shown in the embedded viewer. Each **Sign in** click sends one HTTPS POST to the Stations [AirWave authentication gateway](https://arubanetworking.hpe.com/techdocs/AirWave/82152/webhelp/Content/API%20Guide/API%20Guide.htm). The app clears its password field and keeps credentials out of the report script. **Retry** reopens the home page without resending credentials. Closing Reports closes the session and removes the temporary report directory.
 
 ## Technician workflow
 
@@ -24,4 +24,4 @@ Run `./setup_airwave.ps1` once in PowerShell. Add `CONFIG+=airwave` to the exist
 
 For regression checks, use `CONFIG+=room_testing CONFIG+=airwave CONFIG+=release_checks` and run TowersChecks with the Qt offscreen platform. For a native Windows browser check, run the same executable with the Windows platform and `--airwave-smoke`. The checks build loads an in-memory page. It never opens the Stations sign-in page.
 
-The offline fixture exercises sign-in, both SSID filter styles, multi-selection, widgets, calendar dates, a pending report alongside an older run, and PDF preview. It uses synthetic data. The screenshots establish labels and workflow only. Test the actual markup, drag handling, Pacific times, generated result, PDF download and saving on the company VPN. Avoid sharing login details, cookies, network captures or customer data.
+The offline fixture uses synthetic credentials and in-memory WebView2 responses. It checks reserved characters, an access denial and a redirect after an explicit second click. It also exercises both SSID filter styles, multi-selection, widgets, calendar dates, a pending report alongside an older run, and PDF preview. It uses synthetic data. The screenshots establish labels and workflow only. Test the actual markup, drag handling, Pacific times, generated result, PDF download and saving on the company VPN. Avoid sharing login details, cookies, network captures or customer data.

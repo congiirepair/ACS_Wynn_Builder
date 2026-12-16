@@ -119,18 +119,17 @@ try {
     document.getElementById("title").value="";
     document.querySelector("#choices label").lastChild.textContent="Group AA";
     verify(run("prepare").reason==="ssids");
-    root.innerHTML='<form method="post" action="https://example.org/"><input type="text"><input type=password><button>Log In</button></form>';
-    verify(run("signin",{user:"operator",secret:"offline-only"}).reason==="signin");
-    const form=root.querySelector("form");
-    form.removeAttribute("action");
-    form.onsubmit=event=>{
-        event.preventDefault();
-        if (form.elements[0].value==="operator" && form.elements[1].value==="offline-only") {
-            root.innerHTML="";
-            document.querySelector("section").textContent="Reports Log out operator";
-        }
-    };
+    // No surrounding form, several text fields, and no standard submit button.
+    root.innerHTML='<input><input><input type=password><span role="button">Log In</span>';
+    verify(run("inspect").page==="login");
+    root.innerHTML+='<input type=checkbox required>';
+    verify(run("inspect").reason==="challenge");
+    root.lastChild.remove();
+    if (/*SIGNED_IN*/false) {
+        root.replaceChildren();
+        document.querySelector("section").textContent="Reports Log out operator";
+    }
 } catch (error) {
-    document.body.innerHTML="<input type=password>Fixture validation failed";
+    document.body.innerHTML="Fixture validation failed";
 }
 </script>

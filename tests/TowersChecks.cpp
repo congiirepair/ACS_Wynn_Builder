@@ -61,6 +61,8 @@ int main(int argc,char **argv) {
         sites.at(Stations)->click();
         CHECK(reports && reports->isVisible());
         bool retried=false, prepared=false, filled=false, loaded=false;
+        int attempts=0;
+        bool denied=false;
         QTimer poll;
         QObject::connect(&poll,&QTimer::timeout,&window,[&] {
             auto *dialog=window.findChild<QDialog*>("stationsReports");
@@ -78,10 +80,16 @@ int main(int argc,char **argv) {
             auto *prepare=dialog->findChild<QPushButton*>("airWavePrepare");
             auto *status=dialog->findChild<QLabel*>("reportStatus");
             auto *signin=dialog->findChild<QPushButton*>("airWaveSignIn");
-            if (!prepared && signin->isVisible()) {
-                dialog->findChild<QLineEdit*>("airWaveUser")->setText("operator");
+            if (!denied && status && status->text().contains("HTTP 403") && retry->isVisible()) {
+                denied=true;
+                retry->click();
+                return;
+            }
+            if (signin->isVisible() && (attempts==0 || (attempts==1 && denied))) {
+                ++attempts;
+                dialog->findChild<QLineEdit*>("airWaveUser")->setText("operator+1");
                 auto *secret=dialog->findChild<QLineEdit*>("airWaveSecret");
-                secret->setText("offline-only");
+                secret->setText("offline &+=/%é");
                 signin->click();
                 prepared=secret->text().isEmpty();
                 return;
@@ -126,7 +134,7 @@ int main(int argc,char **argv) {
             }
         });
         reports->click();
-        CHECK(retried && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
+        CHECK(retried && denied && attempts==2 && prepared && filled && loaded && !window.findChild<QDialog*>("stationsReports"));
         puts("PASS offline login, automatic report setup, midnight dates, combined SSID title, pending, official PDF flow and close.");
         return 0;
     }

@@ -1,5 +1,5 @@
 // Called once per operation, only in the Stations top-level document.
-// Only the explicit sign-in command carries credentials. Return no login values.
+// Authentication runs in the native client. This adapter never receives credentials.
 (request, offline) => {
     "use strict";
     const state = (page, more = {}) => ({page, ...more});
@@ -12,35 +12,13 @@
     const text = el => (el?.innerText || el?.textContent || "").replace(/\s+/g, " ").trim();
     const name = el => ((el.matches("input") ? el.value : text(el)) || el.getAttribute("aria-label") || el.title).trim();
     if (!document.body) return state("loading");
-    const passwords = all("input[type=password]").filter(shown);
-    const password = single(passwords);
-    if (passwords.length>1) return stop("signin");
-    if (request.command === "signin") {
-        const form = password?.form;
-        if (!form || form.method.toLowerCase() !== "post" || !request.user || !request.secret)
-            return stop("signin");
-        const user = single(all('input:not([type]),input[type=text],input[type=email]', form)
-            .filter(el => shown(el) && !el.disabled && !el.readOnly));
-        const login = single(all('button,input[type=submit],input[type=button]', form)
-            .filter(el => shown(el) && !el.disabled && /^log\s*in$/i.test(name(el))));
-        const trusted = () => [form.action,login?.formAction || form.action].every(raw => {
-            const url=new URL(raw,location.href);
-            return !url.username && !url.password && url.origin === location.origin &&
-                (offline || url.protocol==="https:");
-        });
-        if (!user || !login || login.form!==form || !trusted() ||
-            (login.formMethod && login.formMethod.toLowerCase()!=="post")) return stop("signin");
-        for (const [field,value] of [[user,request.user],[password,request.secret]]) {
-            field.value=value;
-            field.dispatchEvent(new Event("input",{bubbles:true}));
-            field.dispatchEvent(new Event("change",{bubbles:true}));
-        }
-        if (!form.isConnected || !trusted() || form.method.toLowerCase()!=="post" ||
-            (login.formMethod && login.formMethod.toLowerCase()!=="post") || login.form!==form) return stop("signin");
-        login.click();
-        return state("signingIn");
+    // Sign-in controls can be created by scripts and need not belong to a
+    // traditional POST form. Never fill them or invoke a page login handler.
+    if (all("input[type=password]").some(shown)) {
+        if (all('input[type=checkbox][required],input[autocomplete="one-time-code"]').some(shown))
+            return stop("challenge");
+        return state("login");
     }
-    if (password) return state("login");
     const links = all("a,button,[role=button],[role=menuitem],input[type=submit],input[type=button]")
         .filter(el => shown(el) && !el.disabled);
     const button = label => single(links.filter(el => name(el) === label));
