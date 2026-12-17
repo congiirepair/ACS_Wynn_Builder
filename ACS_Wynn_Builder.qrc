@@ -1,5 +1,7 @@
 <RCC>
     <qresource prefix="/">
+        <file>chomp/portraits.png</file>
+        <file>chomp/suit.png</file>
 		<file alias="splash.png">splash.jpg</file>
 		<file>logo.png</file>
 		<file>aruba.svg</file>

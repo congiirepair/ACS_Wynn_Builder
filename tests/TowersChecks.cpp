@@ -6,6 +6,7 @@
 #include <QtWidgets>
 static int checks=0;
 #define CHECK(condition) do {++checks; if (!(condition)) {fprintf(stderr,"FAILED line %d: %s\n",__LINE__,#condition); return 1;}} while(false)
+#include "ChompChecks.h"
 
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
@@ -312,6 +313,7 @@ int main(int argc,char **argv) {
 #else
     CHECK(!reports);
 #endif
+    CHECK(ChompChecks::run(window)==0);
     auto *stats=window.findChild<QPushButton*>("statistics");
     CHECK(stats && stats->isVisible() && !stats->isCheckable());
     CHECK(imports->shortcut()==QKeySequence("Ctrl+I"));

@@ -26,6 +26,8 @@ contains(CONFIG, room_testing) {
     HEADERS += rooms/SuitePanel.h rooms/SuiteWorkflow.h rooms/SuiteExecution.h rooms/SuiteAudit.h
 }
 SOURCES += MidnightWorkspace.cpp OrderImport.cpp OrderOcr.cpp ControllerStatistics.cpp
+SOURCES += chomp/TechChomp.cpp
+HEADERS += chomp/TechChomp.h
 HEADERS += ControllerStatistics.h
 HEADERS += PasswordField.h ActionButtons.h ACS_Wynn_Builder.h MidnightWorkspace.h OrderImport.h
 FORMS += ACS_Wynn_Builder.ui

@@ -10,6 +10,7 @@
 #include "PasswordField.h"
 #include "ActionButtons.h"
 #include "MidnightWorkspace.h"
+#include "chomp/TechChomp.h"
 #ifdef ACS_AIRWAVE
 #include "AirWaveReports.h"
 #endif
@@ -5086,6 +5087,10 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     // window geometry). Done last so nothing above overwrites it.
     restoreSessionSettings();
     statusBar()->clearMessage();
+    new TechChomp(workspace,version,[this] {
+        return controllerDeploying || pendingPersistentDeploy || controllerTrustThread;
+    },{ui->entry_user,ui->entry_ssh_pass,ui->entry_psk,ciscoControllerUserField,
+       ciscoControllerPassField,ciscoPassword,ui->btn_test_ssh,ui->btn_deploy,btnUpdateApp});
 
     // Launch-time check. It installs a newer stable release on its own, so every
     // installed copy converges without anyone pressing UPDATE APP. Delayed so the
