@@ -17,6 +17,8 @@ On the release page, download `ACS_Wynn_Builder_Update.zip` and its `.sha256` fi
 
 ## Source layout
 
+Use `main` for code review. Each [release tag](https://github.com/congiirepair/ACS_Wynn_Builder/tags) preserves the source tree for that version. Releases through 2.5.14 predate the directory layout below.
+
 For an Aruba order, start with [order entry](src/application/OrderEntry.cpp) and [script preview](src/application/ScriptPreview.cpp). The [Aruba](src/controllers/aruba/ArubaConfig.cpp) and [Cisco](src/controllers/cisco/CiscoConfig.cpp) generators build the commands. [Deployment](src/networking/Deployment.cpp) sends them over SSH. [Room provisioning](src/provisioning/rooms) has its own inventory and execution path.
 
 | Directory | Responsibilities |

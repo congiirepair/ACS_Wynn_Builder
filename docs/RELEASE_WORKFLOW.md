@@ -14,6 +14,10 @@ Use [the qmake build](../README.md#build-on-windows) for the full Windows applic
 
 Publish stable builds with numeric version tags. Keep work in progress local or in unpublished drafts. The app checks for newer stable versions on launch. **Update app** shows up to ten published versions, with the latest stable release first. Publishing a prerelease would also expose it in the chooser.
 
+Title each release `ACS WiFi Builder <version>`. Group notes by feature and describe what changed for the technician. Call out service interruptions, permanent changes, and any checks still needed on live equipment.
+
+Keep the ten most recently published stable releases and their matching tags public. After verifying a new release, back up the oldest tag and release metadata before returning that release to draft. Confirm the draft still contains both files before retiring its public tag. Verify the public list, latest download, and checksum again. Never move a published tag to a different commit.
+
 The updater checks allowed download hosts and the archive digest. It does not enforce a publisher signature. The separate recovery utilities in `ACS_Recovery_Tool` retrieve the latest stable release and can replace an installation. They do not perform the in-app checksum check. Keep them out of routine test runs.
 
 Installing an older app changes local software only. Controller changes and AirWave operations require separate verification.
