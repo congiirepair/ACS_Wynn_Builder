@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/fonts">
+    <file alias="Satoshi-Regular.otf">../fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Regular.otf</file>
+    <file alias="Satoshi-Medium.otf">../fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Medium.otf</file>
+    <file alias="Satoshi-Bold.otf">../fonts/Satoshi_Complete/Fonts/OTF/Satoshi-Bold.otf</file>
+    <file alias="FFL.txt">../fonts/Satoshi_Complete/License/FFL.txt</file>
+  </qresource>
+</RCC>

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="18.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -37,12 +37,12 @@
   </ImportGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'" Label="QtSettings">
     <QtInstall>6.11.0_msvc2022_64</QtInstall>
-    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets;opengl;openglwidgets</QtModules>
+    <QtModules>core;gui;network;widgets;opengl;openglwidgets</QtModules>
     <QtBuildConfig>debug</QtBuildConfig>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="QtSettings">
     <QtInstall>6.11.0_msvc2022_64</QtInstall>
-    <QtModules>core;gui;network;qml;quick;quickcontrols2;widgets;opengl;openglwidgets</QtModules>
+    <QtModules>core;gui;network;widgets;opengl;openglwidgets</QtModules>
     <QtBuildConfig>release</QtBuildConfig>
   </PropertyGroup>
   <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') or !Exists('$(QtMsBuild)\qt.props')">
@@ -67,7 +67,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\third_party\libssh\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\src;$(MSBuildProjectDirectory)\third_party\libssh\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\third_party\libssh\lib</AdditionalLibraryDirectories>
@@ -76,7 +76,7 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
-      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\third_party\libssh\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\src;$(MSBuildProjectDirectory)\third_party\libssh\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\third_party\libssh\lib</AdditionalLibraryDirectories>
@@ -87,34 +87,31 @@
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
-      <!-- Qt 6.11 headers use APIs that MSVC's /sdl promotes to errors via C4996.
-           Suppress it here so the project builds without an external _CL_=/wd4996 hack. -->
+      <!-- MSVC /sdl promotes C4996 in Qt 6.11 headers to an error. -->
       <DisableSpecificWarnings>4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
-    <QtMoc>
-      <PrependInclude>stdafx.h;%(PrependInclude)</PrependInclude>
-    </QtMoc>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)' == 'Release|x64'" Label="Configuration">
     <ClCompile>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <PrecompiledHeaderFile>stdafx.h</PrecompiledHeaderFile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <!-- Qt 6.11 headers use APIs that MSVC's /sdl promotes to errors via C4996.
-           Suppress it here so the project builds without an external _CL_=/wd4996 hack. -->
+      <!-- MSVC /sdl promotes C4996 in Qt 6.11 headers to an error. -->
       <DisableSpecificWarnings>4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <Link>
@@ -123,40 +120,87 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
     </Link>
-    <QtMoc>
-      <PrependInclude>stdafx.h;%(PrependInclude)</PrependInclude>
-    </QtMoc>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <QtRcc Include="resource.qrc" />
-    <QtRcc Include="ACS_Wynn_Builder.qrc" />
-    <QtUic Include="ACS_Wynn_Builder.ui" />
-    <QtMoc Include="ACS_Wynn_Builder.h" />
-    <ClInclude Include="MidnightWorkspace.h" />
-    <ClInclude Include="ControllerStatistics.h" />
-    <ClInclude Include="ActionButtons.h" />
-    <ClCompile Include="ControllerStatistics.cpp" />
-    <ClCompile Include="ACS_Wynn_Builder.cpp" />
-    <ClCompile Include="OrderImport.cpp" />
-    <ClCompile Include="OrderOcr.cpp">
-      <LanguageStandard>stdcpp17</LanguageStandard>
-    </ClCompile>
-    <ClInclude Include="OrderImport.h" />
-    <ClInclude Include="PasswordField.h" />
-    <ClCompile Include="MidnightWorkspace.cpp" />
-    <ClCompile Include="main.cpp" />
-    <ClInclude Include="resource.h" />
-    <ClInclude Include="stdafx.h" />
-    <ClCompile Include="stdafx.cpp">
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Debug|x64'">Create</PrecompiledHeader>
-      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)' == 'Release|x64'">Create</PrecompiledHeader>
-    </ClCompile>
-  </ItemGroup>
-  <ItemGroup>
-    <ResourceCompile Include="app_icon.rc" />
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="ModernUpdater.qml" />
+    <ClCompile Include="src\application\Connections.cpp" />
+    <ClCompile Include="src\application\Deploy.cpp" />
+    <ClCompile Include="src\application\Navigation.cpp" />
+    <ClCompile Include="src\application\OrderEntry.cpp" />
+    <ClCompile Include="src\application\ScriptPreview.cpp" />
+    <ClCompile Include="src\application\SessionEvents.cpp" />
+    <ClCompile Include="src\application\WindowSettings.cpp" />
+    <ClCompile Include="src\application\Workspace.cpp" />
+    <ClCompile Include="src\application\main.cpp" />
+    <ClCompile Include="src\controllers\SiteConfig.cpp" />
+    <ClCompile Include="src\controllers\Validation.cpp" />
+    <ClCompile Include="src\controllers\aruba\ArubaConfig.cpp" />
+    <ClCompile Include="src\controllers\aruba\TowersPreflight.cpp" />
+    <ClCompile Include="src\controllers\cisco\CiscoConfig.cpp" />
+    <ClCompile Include="src\controllers\cisco\WlanSummary.cpp" />
+    <ClCompile Include="src\networking\ControllerSession.cpp" />
+    <ClCompile Include="src\networking\Deployment.cpp" />
+    <ClCompile Include="src\networking\HostKeyVerifier.cpp" />
+    <ClCompile Include="src\networking\ShellProtocol.cpp" />
+    <ClCompile Include="src\networking\SshClient.cpp" />
+    <ClCompile Include="src\networking\SshWorker.cpp" />
+    <ClCompile Include="src\provisioning\OrderImport.cpp" />
+    <ClCompile Include="src\provisioning\OrderOcr.cpp" />
+    <ClCompile Include="src\statistics\ControllerReader.cpp" />
+    <ClCompile Include="src\statistics\ControllerStatistics.cpp" />
+    <ClCompile Include="src\ui\ArubaHighlighter.cpp" />
+    <ClCompile Include="src\ui\ControllerForms.cpp" />
+    <ClCompile Include="src\ui\DeploymentPages.cpp" />
+    <ClCompile Include="src\ui\FormValidation.cpp" />
+    <ClCompile Include="src\ui\GroupPicker.cpp" />
+    <ClCompile Include="src\ui\HostTrustDialog.cpp" />
+    <ClCompile Include="src\ui\MidnightWorkspace.cpp" />
+    <ClCompile Include="src\ui\SetupPages.cpp" />
+    <ClCompile Include="src\ui\Widgets.cpp" />
+    <ClCompile Include="src\ui\chomp\TechChomp.cpp" />
+    <ClCompile Include="src\updates\AppUpdater.cpp" />
+    <ClCompile Include="src\updates\ReleaseCatalog.cpp" />
+    <ClCompile Include="src\updates\Version.cpp" />
+    <ClInclude Include="src\application\Settings.h" />
+    <ClInclude Include="src\controllers\SiteConfig.h" />
+    <ClInclude Include="src\controllers\Sites.h" />
+    <ClInclude Include="src\controllers\Validation.h" />
+    <ClInclude Include="src\controllers\WlanConfig.h" />
+    <ClInclude Include="src\controllers\aruba\ArubaConfig.h" />
+    <ClInclude Include="src\controllers\aruba\Profiles.h" />
+    <ClInclude Include="src\controllers\aruba\TowersPreflight.h" />
+    <ClInclude Include="src\controllers\cisco\CiscoConfig.h" />
+    <ClInclude Include="src\controllers\cisco\WlanSummary.h" />
+    <ClInclude Include="src\networking\Authentication.h" />
+    <ClInclude Include="src\networking\Deployment.h" />
+    <ClInclude Include="src\networking\DeploymentOptions.h" />
+    <ClInclude Include="src\networking\HostKeyVerifier.h" />
+    <ClInclude Include="src\networking\HostTrust.h" />
+    <ClInclude Include="src\networking\Protocol.h" />
+    <ClInclude Include="src\networking\ShellProtocol.h" />
+    <ClInclude Include="src\networking\SshClient.h" />
+    <ClInclude Include="src\networking\Timeouts.h" />
+    <ClInclude Include="src\provisioning\OrderImport.h" />
+    <ClInclude Include="src\statistics\ControllerReader.h" />
+    <ClInclude Include="src\statistics\ControllerStatistics.h" />
+    <ClInclude Include="src\ui\ActionButtons.h" />
+    <ClInclude Include="src\ui\GroupPicker.h" />
+    <ClInclude Include="src\ui\HostTrustDialog.h" />
+    <ClInclude Include="src\ui\MidnightWorkspace.h" />
+    <ClInclude Include="src\ui\PasswordField.h" />
+    <ClInclude Include="src\ui\Widgets.h" />
+    <ClInclude Include="src\ui\WorkspaceOutput.h" />
+    <ClInclude Include="src\updates\Release.h" />
+    <ClInclude Include="src\updates\UpdateDefaults.h" />
+    <ClInclude Include="src\updates\Version.h" />
+    <QtMoc Include="src\application\ACS_Wynn_Builder.h" />
+    <QtMoc Include="src\networking\ControllerSession.h" />
+    <QtMoc Include="src\ui\ArubaHighlighter.h" />
+    <QtMoc Include="src\ui\ProvisioningWizard.h" />
+    <QtMoc Include="src\ui\chomp\TechChomp.h" />
+    <QtRcc Include="resources\ACS_Wynn_Builder.qrc" />
+    <QtRcc Include="resources\resource.qrc" />
+    <QtUic Include="src\application\ACS_Wynn_Builder.ui" />
+    <ResourceCompile Include="resources\app_icon.rc" />
   </ItemGroup>
   <Target Name="CopyLocalSshRuntime" AfterTargets="Build">
     <ItemGroup>

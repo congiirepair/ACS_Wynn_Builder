@@ -2,6 +2,5 @@
   <Configurations>
     <Platform Name="x64" />
   </Configurations>
-  <Folder Name="/Solution Items/" />
-  <Project Path="ACS_Wynn_Builder/ACS_Wynn_Builder.vcxproj" Id="9016232e-284d-40a3-9190-92a355934bea" />
+  <Project Path="ACS_Wynn_Builder.vcxproj" Id="9bef46e9-440e-42ad-976c-eb735cf5d582" />
 </Solution>

@@ -1,0 +1,27 @@
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 108
+PointerAlignment: Right
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Empty
+SortIncludes: Never
+ReflowComments: false
+BreakStringLiterals: false
+FixNamespaceComments: false
+IndentCaseLabels: true
+StatementMacros: [Q_OBJECT, Q_GADGET, Q_PROPERTY, Q_UNUSED, Q_ENUM, Q_DECLARE_METATYPE, Q_DISABLE_COPY]
+---
+Language: JavaScript
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 108
+JavaScriptQuotes: Leave
+ReflowComments: false
+SortIncludes: Never
