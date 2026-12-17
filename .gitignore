@@ -3,5 +3,18 @@ x64/
 *.user
 *.aps
 dist/
+# Local Qt and MSVC output
+/build/
+/debug/
+/release/
+/.qmake.stash
+/Makefile
+/Makefile.Debug
+/Makefile.Release
+*.pro.user.*
+*.obj
+*.pdb
+*.ilk
+*.log
 # Local Fontshare download, embedded by qmake for offline use.
 /fonts/Satoshi_Complete/

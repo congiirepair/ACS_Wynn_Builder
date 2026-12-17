@@ -10,9 +10,9 @@ Use [the qmake build](../README.md#build-on-windows) for the full Windows applic
 4. Zip the staging directory contents at the archive root as `ACS_Wynn_Builder_Update.zip`. Generate `ACS_Wynn_Builder_Update.sha256` from the finished ZIP. Extract into a clean directory and a copy of the previous installation. Compare the extracted payload with the staged files.
 5. Publish only after release approval. Verify the public ZIP against the staged digest and confirm the intended channel in the updater.
 
-## Channels
+## Stable releases
 
-The updater shows at most ten releases. It lists the latest stable release first, then earlier stable releases and optional prereleases. It reserves up to two slots for testing builds when the list is full. Use a numeric stable tag and a suffix such as `-testing.1` for a prerelease. A stable installation checks for newer stable builds on launch.
+Publish stable builds with numeric version tags. Keep work in progress local or in unpublished drafts. The app checks for newer stable versions on launch. **Update app** shows up to ten published versions, with the latest stable release first. Publishing a prerelease would also expose it in the chooser.
 
 The updater checks allowed download hosts and the archive digest. It does not enforce a publisher signature. The separate recovery utilities in `ACS_Recovery_Tool` retrieve the latest stable release and can replace an installation. They do not perform the in-app checksum check. Keep them out of routine test runs.
 

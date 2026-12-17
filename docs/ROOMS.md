@@ -1,6 +1,6 @@
 # Wynn Towers room WiFi
 
-The Windows app uses hardware acceleration for the background when available. Older graphics drivers use a lower-resolution CPU animation. Turning off animation effects in Windows gives a still background on launch. For troubleshooting, set `ACS_DISABLE_GPU=1` before starting the app to force the CPU path.
+Use **Provision** to create a customer group and move APs, **Add WLAN to Group** to add service in place, or **Remove** to end an order. Moving an AP interrupts service while it reboots.
 
 ## Read inventory
 
@@ -47,4 +47,4 @@ If a check fails, stop and read the controller again. Earlier changes may have a
 
 ## Build and test
 
-Build the root qmake project with `CONFIG+=room_provisioning` for the standalone Room WiFi application. Add `CONFIG+=release_checks CONFIG+=room_checks` for SuiteChecks, or only `CONFIG+=release_checks` for TowersChecks. Run checks with the Qt offscreen platform using synthetic data. The default project build omits the room suite.
+The [full Windows build](../README.md#build-on-windows) includes Room WiFi. Run `.\scripts\check.ps1 -Profile suite` from the project root to check room workflows with synthetic data and the Qt offscreen platform.
