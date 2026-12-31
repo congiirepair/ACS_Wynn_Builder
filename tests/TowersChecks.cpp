@@ -23,6 +23,27 @@ int main(int argc,char **argv) {
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path());
     ACS_Wynn_Builder window;
     window.show();
+    if (!app.arguments().contains("--airwave-smoke")) {
+        auto *analyzer = window.findChild<QPushButton*>("wifiAnalyzer");
+        auto *update = window.findChild<QPushButton*>("btn_update_app");
+        CHECK(analyzer && analyzer->isVisible());
+        CHECK(update && update->isVisible());
+        CHECK(analyzer != update);
+        CHECK(update && update->text() == "Update app");
+        bool ok = false;
+        QTimer::singleShot(80, &window, [&] {
+            auto *dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog || dialog->objectName() != "lab") return;
+            auto *lab = static_cast<Wifi::Lab*>(dialog);
+            lab->sample->click();
+            app.processEvents();
+            ok = lab->net->rowCount() != 0;
+            ok = lab->grab().save("analyzer.png") && ok;
+            dialog->accept();
+        });
+        if (analyzer) analyzer->click();
+        CHECK(ok);
+    }
 #ifdef ACS_BUNDLED_SATOSHI
     for (const char* name : {"entry_essid", "entry_vlan", "btn_generate", "text_output"}) {
         const auto* widget = window.findChild<QWidget*>(name);

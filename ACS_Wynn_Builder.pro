@@ -58,3 +58,7 @@ contains(CONFIG, qa_tests)|contains(CONFIG, release_checks) {
     RC_ICONS = $$PWD/app_icon.ico
     SOURCES += ACS_Wynn_Builder.cpp main.cpp
 }
+QT += concurrent
+LIBS += wlanapi.lib
+SOURCES += $$files($$PWD/wifi/*.cpp)
+HEADERS += $$files($$PWD/wifi/*.h)

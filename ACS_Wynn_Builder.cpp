@@ -10,6 +10,7 @@
 #include "PasswordField.h"
 #include "ActionButtons.h"
 #include "MidnightWorkspace.h"
+#include "wifi/Lab.h"
 #include "chomp/TechChomp.h"
 #ifdef ACS_AIRWAVE
 #include "AirWaveReports.h"
@@ -4483,6 +4484,23 @@ ACS_Wynn_Builder::ACS_Wynn_Builder(QWidget* parent)
     version->setObjectName("secondary");
     version->setAlignment(Qt::AlignCenter);
     version->setWordWrap(true);
+    auto *wifiAnalyzer = new QPushButton("WiFi analyzer", toolbar);
+    wifiAnalyzer->setObjectName("wifiAnalyzer");
+    wifiAnalyzer->setToolTip("Inspect nearby radios, signal history and channel overlap");
+    wifiAnalyzer->setMinimumHeight(32);
+    wifiAnalyzer->setStyleSheet(
+        "QPushButton#wifiAnalyzer {"
+        " background-color: #113556;"
+        " border: 1px solid #3979A8;"
+        " color: #c2edff;"
+        " border-radius: 7px;"
+        " font-weight: 600;"
+        "}"
+        "QPushButton#wifiAnalyzer:hover {"
+        " background-color: #194b72;"
+        "}");
+    nav->addWidget(wifiAnalyzer);
+    connect(wifiAnalyzer, &QPushButton::clicked, this, [this]{ Wifi::showLab(this); });
     btnUpdateApp = new QPushButton("Update app", toolbar);
     btnUpdateApp->setObjectName("btn_update_app");
     btnUpdateApp->setToolTip("Choose a release to install in this folder.");

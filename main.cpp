@@ -1,4 +1,5 @@
 #include "ACS_Wynn_Builder.h"
+#include "wifi/Lab.h"
 #include <QtWidgets/QApplication>
 #include <QSplashScreen>
 #include <QPixmap>
@@ -12,6 +13,15 @@ int main(int argc, char* argv[])
 {
     QApplication a(argc, argv);
     loadWorkspaceFonts();
+    if (a.arguments().contains("--wifi-test")) {
+        if (QGuiApplication::platformName() != "offscreen")
+            return 2;
+        return Wifi::selfTest(a);
+    }
+    if (a.arguments().contains("--wifi")) {
+        Wifi::showLab(nullptr);
+        return 0;
+    }
     const QSize targetSplashSize(526, 401);
     const qreal splashDpr = a.primaryScreen() ? a.primaryScreen()->devicePixelRatio() : 1.0;
     const QSize renderedSplashSize(qRound(targetSplashSize.width() * splashDpr),
